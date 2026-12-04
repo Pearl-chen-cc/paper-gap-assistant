@@ -1,0 +1,89 @@
+name: Test and Deploy Paper Workbench
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-paper-workbench
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test Workbench
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Syntax check
+        run: python -m py_compile workbench-server.py
+
+      - name: Run unit and HTTP integration tests
+        run: python -m unittest discover -s tests -v
+
+  deploy:
+    name: Deploy to Server
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH deploy key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync application files via rsync
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          SSH_CMD="ssh -i ~/.ssh/deploy_key -o BatchMode=yes"
+          $SSH_CMD "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p /opt/paper-workbench/release-demo/prototype /opt/paper-workbench/release-demo/samples"
+          rsync -az --checksum -e "$SSH_CMD" workbench-server.py "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/workbench-server.py"
+          rsync -az --checksum -e "$SSH_CMD" release-demo/index.html "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/index.html"
+          rsync -az --checksum -e "$SSH_CMD" prototype/index.html "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/prototype/index.html"
+          rsync -az --checksum -e "$SSH_CMD" samples/fictional-english-study.pdf "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/samples/fictional-english-study.pdf"
+
+      - name: Validate and restart systemd service
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "python3 -m py_compile /opt/paper-workbench/workbench-server.py && systemctl restart paper-workbench && sleep 1 && systemctl is-active paper-workbench"
+
+      - name: Post-deploy smoke checks
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          curl -fsS -I "http://${DEPLOY_HOST}/paper/" | grep -q "200"
+          curl -fsS -I "http://${DEPLOY_HOST}/paper/prototype/" | grep -q "200"
+          curl -fsS -I "http://${DEPLOY_HOST}/paper/samples/fictional-english-study.pdf" | grep -q "200"
+          CODE_VALID=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: http://${DEPLOY_HOST}" -H "Content-Type: application/json" -d '{}' "http://${DEPLOY_HOST}/paper/api/ai/check")
+          echo "Valid origin check HTTP code: $CODE_VALID"
+          test "$CODE_VALID" = "400"
+          CODE_EVIL=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: https://evil.example" -H "Content-Type: application/json" -d '{}' "http://${DEPLOY_HOST}/paper/api/ai/check")
+          echo "Evil origin check HTTP code: $CODE_EVIL"
+          test "$CODE_EVIL" = "403"
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

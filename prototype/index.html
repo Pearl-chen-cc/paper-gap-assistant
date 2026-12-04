@@ -66,7 +66,11 @@ $('files').onchange=()=>{
 };
 function markOld(){
   revision++;
-  if(!results.hidden)status.textContent='输入或选材已改变。下方为上次结果，可重新分析。';
+  if(!results.hidden&&results.dataset.kind==='analysis'){
+    status.textContent='输入或选材已改变。下方为上次结果，请重新分析后再保存。';
+    results.dataset.stale='true';
+    results.querySelectorAll('[data-route-edit], form button[type="submit"]').forEach(button=>button.disabled=true);
+  }
 }
 form.elements.topic.oninput=markOld;
 form.elements.data.oninput=markOld;
@@ -113,6 +117,8 @@ function routeCard(route,label){
 }
 function showResult(result){
   results.hidden=false;
+  results.dataset.kind='analysis';
+  results.dataset.stale='false';
   results.innerHTML=`<h2 id="resultTitle">本轮选题建议</h2><p class="meta">输入 · ${esc(result.input.topic)}。固定样例演示，未做联网查新。</p>
     <h3>已覆盖与待补读</h3><p>本轮已覆盖 ${esc(result.covered)}。${result.missing.length?'所选材料未覆盖 '+esc(result.missing.join('、'))+'。':''}</p>
     <div class="actions">${links(result.ids)}</div>
@@ -123,6 +129,7 @@ function showResult(result){
     if(result.backup){
       const choose=document.createElement('button');
       choose.type='button';
+      choose.dataset.routeEdit='';
       choose.textContent='编辑备选路线';
       choose.onclick=()=>{
         const editor=results.querySelector('form');
@@ -140,11 +147,12 @@ function showResult(result){
 }
 function renderEditor(route){
   const editor=document.createElement('form');
-  editor.innerHTML=`<h3>编辑并保存路线</h3><label>题目<input name="title" maxlength="240" required value="${esc(route.title)}"></label><label>下一步<textarea name="next" maxlength="1500" required>${esc(route.next)}</textarea></label><div class="actions">${links(route.ids)}</div><button class="primary">保存路线</button><p role="status"></p>`;
+  editor.innerHTML=`<h3>编辑并保存路线</h3><label>题目<input name="title" maxlength="240" required value="${esc(route.title)}"></label><label>下一步<textarea name="next" maxlength="1500" required>${esc(route.next)}</textarea></label><div class="actions">${links(route.ids)}</div><button class="primary" type="submit">保存路线</button><p role="status"></p>`;
   editor.onsubmit=event=>{
     event.preventDefault();
     const title=editor.elements.title.value.trim(),next=editor.elements.next.value.trim();
     const note=editor.querySelector('[role=status]');
+    if(results.dataset.stale==='true'){note.textContent='请根据当前材料重新分析后保存。';return;}
     if(!title||!next){note.textContent='请填写题目和下一步。';return;}
     try{
       const saved=loadRoutes();
@@ -177,6 +185,8 @@ $('saved').onclick=()=>{
       const route=saved[Number(button.dataset.restore)];
       $('savedDialog').close();
       results.hidden=false;
+      results.dataset.kind='saved';
+      results.dataset.stale='false';
       results.innerHTML='<h2 id="resultTitle">已保存路线</h2>'+routeCard(route,'上次保存内容');
       renderEditor(route);
       results.scrollIntoView({block:'nearest'});
