@@ -1,12 +1,20 @@
 # Paper 论文工作台 · 测试包
 
-解压后在包的根目录运行 `python3 -B workbench-server.py`（Windows 可用 `py -3 -B workbench-server.py`）。保持终端开启，在浏览器打开 http://127.0.0.1:18767/。服务只监听本机。
+在 `06-MVP` 目录用 Python 3.10 或更新版本安装依赖并启动。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -B workbench-server.py
+```
+
+Windows 可用 `py -3` 建立虚拟环境，后续命令将 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。保持终端开启，在浏览器打开 http://127.0.0.1:18767/。服务只监听本机。访客可直接导入 PDF、试用选题及测试 AI 连接。访客文献记录保存在使用的浏览器中，临时 Key 刷新后需重新填写。
 
 以包内两页虚构英文 PDF 做测试。导入后打开阅读窗，试翻页、划线、高光和批注。保存一条研究路线，记录进度，做七天复盘，关闭重开并核对记录。用页眉「备份与恢复」导出，恢复时使用空白浏览器环境。
 
 测试 AI 伴读时，在「AI 设置」填写 OpenAI 兼容平台 Base URL 和 API Key，获取并选择模型。引用一段原文并提问，再点「AI 解释当前摘录」。所选摘录和问题会发送给所选模型平台，使用你的额度。Key 在刷新后清除。可用虚构 PDF 测证据充分和不足两种场景。
 
-划词翻译需要另行安装并启动 LibreTranslate，可在 Python 虚拟环境中运行 `python -m pip install libretranslate`，然后运行 `libretranslate --host 127.0.0.1 --port 15000 --load-only en,zh`。首次启动会下载模型。
+在正文选中英文并点击「翻译选中文字」，正文上方会显示可收起的中文伴读卡片。只有主动点击「引用选中的原文」时才写入摘录。英译中由与 Paper 后端同机的 LibreTranslate 提供。安装后运行 `libretranslate --host 127.0.0.1 --port 15000 --load-only en,zh`，保持该进程运行。首次启动会下载语言模型。
 
 反馈请包含系统、浏览器、操作步骤、预期和实际结果。截图前请遮盖 Key、私人论文和笔记。PDF.js 许可证声明随页面保留。
 
@@ -24,7 +32,10 @@
 
 ## 提交链接
 
-- GitHub 仓库：https://github.com/Pearl-chen-cc/paper-gap-assistant
+- [Paper 缺口挖掘助手 · GitHub 仓库](https://github.com/Pearl-chen-cc/paper-gap-assistant)
 - 公网在线演示（MVP）：http://117.72.204.37/paper/
 - 公网交互原型（05-原型）：http://117.72.204.37/paper/prototype/
-- 本地启动：克隆仓库后运行 `python3 -B workbench-server.py`，浏览器访问 http://127.0.0.1:18767/
+
+解压本包后可按上文启动 MVP。
+
+本次开发修复与复测见 [Bug 修复与复测记录](Bug修复与复测记录.md)。

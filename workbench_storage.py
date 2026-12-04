@@ -1,0 +1,265 @@
+"""Persistent storage and account routes for Paper."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+DATA = Path(os.environ.get("PAPER_DATA_DIR", Path(__file__).resolve().parent / "data"))
+SESSION_SECONDS = 30 * 86400
+
+
+@contextmanager
+def database():
+    connection = sqlite3.connect(DATA / "paper.sqlite3", timeout=10)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys=ON")
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def setup():
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key_file = DATA / "api-encryption.key"
+    db_file = DATA / "paper.sqlite3"
+    if not os.environ.get("PAPER_SECRET_KEY") and not key_file.exists():
+        if db_file.exists():
+            raise RuntimeError("Database exists but its encryption key is missing. Restore both files.")
+        with os.fdopen(os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(Fernet.generate_key())
+    cipher()
+    with database() as db:
+        db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS users(
+                id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, salt BLOB NOT NULL,
+                password BLOB NOT NULL, api_key BLOB, base_url TEXT, model TEXT
+            );
+            CREATE TABLE IF NOT EXISTS sessions(
+                token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS papers(
+                user_id INTEGER NOT NULL REFERENCES users(id), id TEXT NOT NULL,
+                metadata TEXT NOT NULL, pdf BLOB, PRIMARY KEY(user_id,id)
+            );
+            CREATE TABLE IF NOT EXISTS profiles(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id), interests TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_attempts(
+                address TEXT PRIMARY KEY, since INTEGER NOT NULL, count INTEGER NOT NULL
+            );
+        """)
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1)
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def cipher():
+    configured = os.environ.get("PAPER_SECRET_KEY")
+    return Fernet(configured.encode() if configured else (DATA / "api-encryption.key").read_bytes())
+
+
+def session_token(handler):
+    try:
+        cookie = SimpleCookie(handler.headers.get("Cookie", "")).get("paper_session")
+        return cookie.value if cookie and len(cookie.value) <= 64 else ""
+    except CookieError:
+        return ""
+
+
+def user_for(handler):
+    token = session_token(handler)
+    if not token:
+        return None
+    with database() as db:
+        return db.execute("""SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id
+                             WHERE token=? AND expires>?""", (token_hash(token), int(time.time()))).fetchone()
+
+
+def session_cookie(token, secure, age):
+    cookie = f"paper_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}"
+    return cookie + ("; Secure" if secure else "")
+
+
+def authenticate(handler, data, path):
+    email, password = data.get("email"), data.get("password")
+    if (not isinstance(email, str) or len(email) > 254
+            or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip())
+            or not isinstance(password, str) or not 8 <= len(password) <= 128):
+        return 400, {"error": "请输入有效邮箱及 8–128 位密码。"}, None
+    email = email.strip().lower()
+    now = int(time.time())
+    salt = secrets.token_bytes(16)
+    with database() as db:
+        db.execute("DELETE FROM auth_attempts WHERE since<=?", (now-300,))
+        address = handler.client_address[0]
+        db.execute("""INSERT INTO auth_attempts VALUES(?,?,1)
+                      ON CONFLICT(address) DO UPDATE SET count=count+1""", (address,now))
+        if db.execute("SELECT count FROM auth_attempts WHERE address=?", (address,)).fetchone()[0]>30:
+            return 429, {"error": "尝试次数过多，请五分钟后重试。"}, None
+        if path.endswith("/register"):
+            try:
+                user_id = db.execute("INSERT INTO users(email,salt,password) VALUES(?,?,?)",
+                                     (email,salt,password_hash(password,salt))).lastrowid
+            except sqlite3.IntegrityError:
+                return 409, {"error": "该邮箱已注册，请登录。"}, None
+        else:
+            user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            candidate = password_hash(password, user["salt"] if user else salt)
+            if not user or not hmac.compare_digest(user["password"], candidate):
+                return 401, {"error": "邮箱或密码错误。"}, None
+            user_id = user["id"]
+        token = secrets.token_urlsafe(32)
+        db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, token_hash(session_token(handler))))
+        db.execute("INSERT INTO sessions VALUES(?,?,?)", (token_hash(token),user_id,now+SESSION_SECONDS))
+    return 200, {"id":user_id,"email":email}, token
+
+
+def metadata(user):
+    return {"id":user["id"], "email":user["email"], "has_key":bool(user["api_key"]),
+            "base_url":user["base_url"], "model":user["model"],
+            "api_key_mask": "********" if user["api_key"] else None}
+
+
+def get(handler):
+    path = handler.path
+    if path not in {"/api/account", "/api/library"} and not path.startswith("/api/library/pdf/"):
+        return False
+    user = user_for(handler)
+    if path == "/api/account":
+        handler.reply(200, {"user":metadata(user) if user else None})
+    elif not user:
+        handler.reply(401, {"error":"请先登录。"})
+    else:
+        with database() as db:
+            if path == "/api/library":
+                papers = db.execute("SELECT metadata FROM papers WHERE user_id=?", (user["id"],)).fetchall()
+                profile = db.execute("SELECT interests FROM profiles WHERE user_id=?", (user["id"],)).fetchone()
+                handler.reply(200, {"papers":[json.loads(row[0]) for row in papers],
+                                    "interests":profile[0] if profile else ""})
+            else:
+                identifier = path.rsplit("/",1)[-1]
+                row = db.execute("SELECT pdf FROM papers WHERE user_id=? AND id=?",
+                                 (user["id"],identifier)).fetchone()
+                if not row or row[0] is None:
+                    handler.reply(404, {"error":"找不到论文文件。"})
+                else:
+                    handler.send_response(200)
+                    handler.send_header("Content-Type","application/pdf")
+                    handler.send_header("Content-Disposition",'inline; filename="paper.pdf"')
+                    handler.send_header("X-Content-Type-Options","nosniff")
+                    handler.send_header("Cache-Control","no-store")
+                    handler.send_header("Content-Length",str(len(row[0])))
+                    handler.end_headers()
+                    handler.wfile.write(row[0])
+    return True
+
+
+def post(handler, path, origin, validate_base):
+    secure = origin.startswith("https://") or (
+        handler.client_address[0] in ("127.0.0.1", "::1")
+        and handler.headers.get("X-Forwarded-Proto", "").lower() == "https"
+    )
+    if path in ("/api/account/register","/api/account/login"):
+        data = handler.read_json(8192)
+        status, result, token = authenticate(handler, data, path)
+        handler.reply(status,result,session_cookie(token,secure,SESSION_SECONDS) if token else None)
+        return
+    user = user_for(handler)
+    if not user:
+        handler.reply(401, {"error":"请先注册或登录。"})
+        return
+    uid = user["id"]
+    if path == "/api/account/logout":
+        with database() as db:
+            db.execute("DELETE FROM sessions WHERE token=?", (token_hash(session_token(handler)),))
+        handler.reply(200, {"ok":True},session_cookie("",secure,0))
+        return
+    if path == "/api/account/key":
+        data = handler.read_json(8192)
+        if data.get("clear"):
+            with database() as db:
+                db.execute("UPDATE users SET api_key=NULL,base_url=NULL,model=NULL WHERE id=?", (uid,))
+        else:
+            key, model = data.get("api_key", data.get("key")), data.get("model")
+            if not isinstance(model,str) or not 0<len(model)<=250:
+                raise ValueError
+            base = validate_base(data["base_url"].strip())
+            if key:
+                if not isinstance(key,str) or not re.fullmatch(r"[!-~]{1,512}",key):
+                    raise ValueError
+                encrypted = cipher().encrypt(key.encode())
+            elif user["api_key"] and base==user["base_url"]:
+                encrypted = user["api_key"]
+            else:
+                raise ValueError
+            with database() as db:
+                db.execute("UPDATE users SET api_key=?,base_url=?,model=? WHERE id=?", (encrypted,base,model,uid))
+        handler.reply(200, {"user":metadata(user_for(handler))})
+        return
+    data = handler.read_json(42*1024*1024 if path=="/api/library/upload" else 8*1024*1024)
+    with database() as db:
+        if path=="/api/library/profile":
+            interests = data["interests"]
+            if not isinstance(interests,str) or len(interests)>500:
+                raise ValueError
+            db.execute("INSERT INTO profiles VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET interests=excluded.interests",(uid,interests))
+        else:
+            paper = data["paper"]
+            identifier = paper["id"]
+            kind = paper["kind"]
+            compute_id = path == "/api/library/upload" and identifier is None
+            if ((not compute_id and (not isinstance(identifier,str) or not 0<len(identifier)<=400))
+                    or kind not in ("pdf","note")
+                    or not isinstance(paper["title"],str) or not isinstance(paper["pages"],list)
+                    or any(type(page.get("page")) is not int or page["page"]<1 or not isinstance(page.get("text"),str)
+                           for page in paper["pages"])):
+                raise ValueError
+            if path=="/api/library/upload":
+                pdf = base64.b64decode(data["pdf"],validate=True)
+                if (kind!="pdf" or not 0<len(pdf)<=25*1024*1024 or b"%PDF-" not in pdf[:1024]
+                       ):
+                    raise ValueError
+                digest = hashlib.sha256(pdf).hexdigest()
+                if not compute_id and digest != identifier:
+                    raise ValueError
+                paper["id"] = digest
+                inserted = db.execute(
+                    "INSERT INTO papers VALUES(?,?,?,?) ON CONFLICT(user_id,id) DO NOTHING",
+                    (uid, digest, json.dumps(paper, ensure_ascii=False), pdf),
+                ).rowcount
+                result = {"ok": True, "id": digest, "duplicate": not inserted}
+            elif kind=="note":
+                db.execute("""INSERT INTO papers VALUES(?,?,?,NULL)
+                              ON CONFLICT(user_id,id) DO UPDATE SET metadata=excluded.metadata
+                              WHERE papers.pdf IS NULL""",(uid,identifier,json.dumps(paper,ensure_ascii=False)))
+            else:
+                existing = db.execute("SELECT metadata FROM papers WHERE user_id=? AND id=? AND pdf IS NOT NULL",
+                                      (uid,identifier)).fetchone()
+                if not existing:
+                    raise ValueError
+                stored = json.loads(existing[0])
+                for field in ("note","read","marks","annotations"):
+                    if field in paper:
+                        stored[field] = paper[field]
+                db.execute("UPDATE papers SET metadata=? WHERE user_id=? AND id=?",
+                           (json.dumps(stored,ensure_ascii=False),uid,identifier))
+    handler.reply(200, result if path == "/api/library/upload" else {"ok":True})

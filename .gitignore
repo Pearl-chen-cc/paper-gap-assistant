@@ -2,3 +2,10 @@ __pycache__/
 *.py[cod]
 .DS_Store
 ._*
+.venv/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.key

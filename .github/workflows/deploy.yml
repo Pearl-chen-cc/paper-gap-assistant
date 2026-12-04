@@ -24,8 +24,11 @@ jobs:
         with:
           python-version: '3.10'
 
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
       - name: Syntax check
-        run: python -m py_compile workbench-server.py
+        run: python -m py_compile workbench-server.py workbench_storage.py
 
       - name: Run unit and HTTP integration tests
         run: python -m unittest discover -s tests -v
@@ -58,17 +61,19 @@ jobs:
           SSH_CMD="ssh -i ~/.ssh/deploy_key -o BatchMode=yes"
           $SSH_CMD "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p /opt/paper-workbench/release-demo/prototype /opt/paper-workbench/release-demo/samples"
           rsync -az --checksum -e "$SSH_CMD" workbench-server.py "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/workbench-server.py"
+          rsync -az --checksum -e "$SSH_CMD" workbench_storage.py "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/workbench_storage.py"
+          rsync -az --checksum -e "$SSH_CMD" requirements.txt "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/requirements.txt"
           rsync -az --checksum -e "$SSH_CMD" release-demo/index.html "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/index.html"
           rsync -az --checksum -e "$SSH_CMD" prototype/index.html "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/prototype/index.html"
           rsync -az --checksum -e "$SSH_CMD" samples/fictional-english-study.pdf "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/paper-workbench/release-demo/samples/fictional-english-study.pdf"
 
-      - name: Validate and restart systemd service
+      - name: Install dependencies and restart systemd service
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         run: |
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "python3 -m py_compile /opt/paper-workbench/workbench-server.py && systemctl restart paper-workbench && sleep 1 && systemctl is-active paper-workbench"
+            "mkdir -p /opt/paper-workbench/data && chmod 700 /opt/paper-workbench/data && /opt/paper-workbench/.venv/bin/python -m pip install -q -r /opt/paper-workbench/requirements.txt && /opt/paper-workbench/.venv/bin/python -m py_compile /opt/paper-workbench/workbench-server.py /opt/paper-workbench/workbench_storage.py && systemctl restart paper-workbench && sleep 1 && systemctl is-active paper-workbench"
 
       - name: Post-deploy smoke checks
         env:
@@ -77,6 +82,7 @@ jobs:
           curl -fsS -I "http://${DEPLOY_HOST}/paper/" | grep -q "200"
           curl -fsS -I "http://${DEPLOY_HOST}/paper/prototype/" | grep -q "200"
           curl -fsS -I "http://${DEPLOY_HOST}/paper/samples/fictional-english-study.pdf" | grep -q "200"
+          curl -fsS "http://${DEPLOY_HOST}/paper/api/auth/me" | grep -q '"user"'
           CODE_VALID=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: http://${DEPLOY_HOST}" -H "Content-Type: application/json" -d '{}' "http://${DEPLOY_HOST}/paper/api/ai/check")
           echo "Valid origin check HTTP code: $CODE_VALID"
           test "$CODE_VALID" = "400"
