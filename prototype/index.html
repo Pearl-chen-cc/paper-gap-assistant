@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper · 缺口挖掘原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4eee3;color:#31271f;font:16px/1.6 system-ui,sans-serif}header{background:#fffaf1;border-bottom:1px solid #ded1bf;padding:13px max(20px,calc((100% - 980px)/2));display:flex;align-items:center;justify-content:space-between;gap:14px}header strong{font:700 29px Georgia}main{max-width:980px;padding:24px 20px 80px;margin:auto}h1,h2,h3,p{margin:0 0 10px}h1{font:700 clamp(30px,6vw,49px) Georgia,serif}h2{font-size:23px}section,article,fieldset{border:1px solid #decfbc;border-radius:13px;padding:20px;background:#fffaf1;margin:14px 0}fieldset{min-width:0}legend{font-weight:700}.hero{background:#eadbc6;padding:32px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid>*{min-width:0}button,input,select,textarea{font:inherit}button{cursor:pointer;background:#fffaf1;color:#663c25;border:1px solid #b28e72;border-radius:7px;padding:7px 12px}.primary{background:#724830;color:#fff;border-color:#724830}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}label{display:block;margin:8px 0}textarea,input:not([type=checkbox]),select{width:100%;padding:7px;border:1px solid #b49c86;border-radius:6px;background:#fff;color:#31271f}textarea{min-height:78px}input[type=checkbox]{accent-color:#724830}small,.meta{color:#645345}li{margin:5px 0}dialog{width:min(94vw,660px);border:1px solid #decfbc;border-radius:14px;background:#fffaf1;color:inherit;padding:22px}dialog::backdrop{background:#31271f80}[role=status]{min-height:1.6em;color:#743b25}summary{cursor:pointer}blockquote{margin:12px 0;padding-left:12px;border-left:3px solid #b28e72}@media(max-width:620px){.grid{grid-template-columns:1fr}section,article{padding:15px}}
+</style>
+<header><strong>Paper</strong><button type="button" id="saved">已保存路线</button></header>
+<main>
+<section class="hero"><h1>从文献开始选题</h1><p>先看手头材料覆盖了什么，再决定补读与验证。</p><small>课程原型 · 选题结果由虚构样例演示。自备文件仅列出文件名，原型不会读取正文或发送文件。</small></section>
+<div class="actions" aria-label="选题入口">
+<button type="button" data-mode="explore">探索方向</button><button type="button" data-mode="verify">验证已有想法</button>
+</div>
+<div class="grid">
+<section><h2>分析材料</h2><label>选择自备文件<input type="file" id="files" multiple></label>
+<ul id="fileList"><li>尚未选择自备文件</li></ul>
+<fieldset><legend>虚构证据样例</legend><div id="fixtures"></div></fieldset>
+<details><summary>自备文件需要怎样参与分析？</summary><p>正式产品会提取正文并定位页码。试用时请选择虚构证据样例，观察选材变动如何影响结果。</p></details></section>
+<section><h2 id="modeTitle">探索方向</h2><form id="analysis">
+<label><span id="promptLabel">你的研究兴趣</span><textarea name="topic" maxlength="300" required placeholder="例如：生成式 AI 与早期职业劳动者"></textarea></label>
+<label>你能拿到的数据（可留空）<textarea name="data" maxlength="500" placeholder="例如：手头只有已发表的研究"></textarea></label>
+<details><summary>试用异常状态</summary><label>模拟响应<select name="scenario"><option value="ok">正常</option><option value="unconfigured">模型未配置</option><option value="auth">模型凭据无效</option><option value="timeout">请求超时</option><option value="invalid">响应结构异常</option></select></label></details>
+<div class="actions"><button class="primary">分析所选材料</button></div>
+<p id="status" role="status"></p></form></section>
+</div>
+<section id="result" hidden aria-labelledby="resultTitle"></section>
+</main>
+<dialog id="evidence"><h2 id="evidenceTitle">查看证据</h2><p id="evidencePage"></p><blockquote id="evidenceQuote"></blockquote><p id="evidenceLimit"></p><form method="dialog"><button>返回路线</button></form></dialog>
+<dialog id="savedDialog"><h2>已保存路线</h2><div id="savedList"></div><form method="dialog"><button>关闭</button></form></dialog>
+<script>
+const fixtures=[
+  {id:'D1',name:'虚构样例 · 初入职场岗位变化',page:2,kind:'就业',quote:'试点部门初级岗位的在岗人数下降。记录未覆盖申请者或离职去向。',limit:'只描述试点部门在岗人数，不代表招聘需求或离职原因。'},
+  {id:'D2',name:'虚构样例 · 收入与工时跟踪',page:4,kind:'收入与工时',quote:'跟踪期内，样本的月收入与记录工时未见明确变化。',limit:'结果限于该样本及观察期，未测就业人数。'},
+  {id:'D3',name:'虚构样例 · 开发任务对照',page:6,kind:'任务效率',quote:'标准化任务的完成时间缩短，复杂任务的结果存在差异。',limit:'任务用时不能直接推断岗位数量变化。'}
+];
+const storageKey='paper-course-prototype-v1';
+const $=id=>document.getElementById(id);
+const form=$('analysis'), status=$('status'), results=$('result');
+const esc=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+let mode='explore', revision=0;
+function chooseMode(next){
+  mode=next;
+  const explore=mode==='explore';
+  $('modeTitle').textContent=explore?'探索方向':'验证已有想法';
+  $('promptLabel').textContent=explore?'你的研究兴趣':'你已有的拟题';
+  document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));
+}
+document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>{
+  chooseMode(button.dataset.mode);
+  markOld();
+  form.elements.topic.focus();
+});
+$('fixtures').innerHTML=fixtures.map(item=>`<label><input type="checkbox" value="${item.id}"> ${item.name}</label>`).join('');
+$('fixtures').onchange=markOld;
+$('files').onchange=()=>{
+  const files=[...$('files').files];
+  const seen=new Set();
+  $('fileList').replaceChildren(...files.map(file=>{
+    const row=document.createElement('li');
+    const key=JSON.stringify([file.name,file.size,file.lastModified]);
+    row.textContent=file.name+(seen.has(key)?' · 疑似重复':' · 仅列清单');
+    seen.add(key);
+    return row;
+  }));
+  if(!files.length)$('fileList').innerHTML='<li>尚未选择自备文件</li>';
+};
+function markOld(){
+  revision++;
+  if(!results.hidden)status.textContent='输入或选材已改变。下方为上次结果，可重新分析。';
+}
+form.elements.topic.oninput=markOld;
+form.elements.data.oninput=markOld;
+function makeResult(input,selected){
+  const employment=selected.find(item=>item.id==='D1');
+  const alternatives=selected.filter(item=>item.id!=='D1');
+  const covered=selected.map(item=>item.kind).join('、');
+  const missing=fixtures.filter(item=>!selected.includes(item)).map(item=>item.kind);
+  const next='先做一张研究对象、指标、时间窗与适用范围的证据对照表。';
+  const title=input.mode==='verify'?input.topic:'生成式 AI 与早期职业劳动者就业变化：文献证据比较';
+  const primary=employment?{title,question:'现有材料分别如何界定就业变化，证据适用于谁？',method:'按对象、指标和观察期比较文献',data:input.data||'现有论文即可开始，因果验证还需可比数据',next,ids:selected.map(item=>item.id)}:null;
+  const backup=employment&&alternatives.length?{title:'生成式 AI 与工作变化：从'+alternatives[0].kind+'入手',question:'现有样例对该指标提供了哪些可比观察？',method:'对照指标定义与场景',data:'先用已选论文，进一步检验需相同口径的数据',next:'逐项抄录样本与指标定义，核对可比性。',ids:alternatives.map(item=>item.id)}:null;
+  return {input,covered,missing,primary,backup,ids:selected.map(item=>item.id)};
+}
+form.onsubmit=async event=>{
+  event.preventDefault();
+  const selected=fixtures.filter(item=>document.querySelector('#fixtures input[value="'+item.id+'"]').checked);
+  const topic=form.elements.topic.value.trim();
+  if(!topic||!selected.length){status.textContent='请填写兴趣或拟题，再勾选至少一条虚构证据样例。';return;}
+  const submit=form.querySelector('button');
+  if(submit.disabled)return;
+  submit.disabled=true;
+  const request=++revision;
+  const scenario=form.elements.scenario.value;
+  const input={mode,topic,data:form.elements.data.value.trim()};
+  status.textContent='正在模拟分析…';
+  await new Promise(resolve=>setTimeout(resolve,180));
+  submit.disabled=false;
+  if(request!==revision)return;
+  if(scenario!=='ok'){
+    status.textContent=({unconfigured:'模型未配置',auth:'模型凭据无效',timeout:'请求超时',invalid:'响应结构异常'})[scenario]+'（模拟）。输入已保留，切回正常后可重试。';
+    return;
+  }
+  showResult(makeResult(input,selected));
+  status.textContent='模拟分析完成。结果仅适用于本轮选中的虚构样例。';
+};
+function links(ids){
+  return ids.map(id=>{const item=fixtures.find(source=>source.id===id);
+    return item?`<button type="button" data-source="${id}">${item.kind} · 第 ${item.page} 页</button>`:'';
+  }).join(' ');
+}
+function routeCard(route,label){
+  return `<article><h3>${label}</h3><p><strong>${esc(route.title)}</strong></p><p>问题 · ${esc(route.question)}</p><p>方法 · ${esc(route.method)}</p><p>数据 · ${esc(route.data)}</p><p>边界 · 结论限于所列样例、指标及研究场景。</p><p>最小验证 · ${esc(route.next)}</p><div class="actions">${links(route.ids)}</div></article>`;
+}
+function showResult(result){
+  results.hidden=false;
+  results.innerHTML=`<h2 id="resultTitle">本轮选题建议</h2><p class="meta">输入 · ${esc(result.input.topic)}。固定样例演示，未做联网查新。</p>
+    <h3>已覆盖与待补读</h3><p>本轮已覆盖 ${esc(result.covered)}。${result.missing.length?'所选材料未覆盖 '+esc(result.missing.join('、'))+'。':''}</p>
+    <div class="actions">${links(result.ids)}</div>
+    <p><strong>补读方向 · 指标与比较设计</strong></p><p>优先读研究设计或测量方法论文，核对在岗人数、收入工时和任务效率能否回答同一问题。</p><p class="meta">检索词 · 生成式 AI，早期职业，指标口径 / generative AI, early career, outcome measurement</p>
+    ${result.primary?routeCard(result.primary,'主选题'):'<p role="status">所选材料缺少直接就业人数证据。先补读有就业指标的实证研究，再生成就业变化选题。</p>'}
+    ${result.backup?routeCard(result.backup,'备选'):''}`;
+  if(result.primary){
+    if(result.backup){
+      const choose=document.createElement('button');
+      choose.type='button';
+      choose.textContent='编辑备选路线';
+      choose.onclick=()=>{
+        const editor=results.querySelector('form');
+        const usingBackup=choose.textContent==='编辑备选路线';
+        editor.remove();
+        renderEditor(usingBackup?result.backup:result.primary);
+        choose.textContent=usingBackup?'编辑主选题':'编辑备选路线';
+        results.querySelector('form input').focus();
+      };
+      results.append(choose);
+    }
+    renderEditor(result.primary);
+  }
+  results.scrollIntoView({block:'nearest'});
+}
+function renderEditor(route){
+  const editor=document.createElement('form');
+  editor.innerHTML=`<h3>编辑并保存路线</h3><label>题目<input name="title" maxlength="240" required value="${esc(route.title)}"></label><label>下一步<textarea name="next" maxlength="1500" required>${esc(route.next)}</textarea></label><div class="actions">${links(route.ids)}</div><button class="primary">保存路线</button><p role="status"></p>`;
+  editor.onsubmit=event=>{
+    event.preventDefault();
+    const title=editor.elements.title.value.trim(),next=editor.elements.next.value.trim();
+    const note=editor.querySelector('[role=status]');
+    if(!title||!next){note.textContent='请填写题目和下一步。';return;}
+    try{
+      const saved=loadRoutes();
+      const revised={...route,title,next,uid:route.uid||String(Date.now())};
+      const updated=saved.filter(item=>item.uid!==revised.uid);
+      localStorage.setItem(storageKey,JSON.stringify([revised,...updated]));
+      route.uid=revised.uid;
+      note.textContent='已保存。可从页眉「已保存路线」找回。';
+    }catch{note.textContent='保存失败，当前内容仍在页面，可以复制。';}
+  };
+  results.append(editor);
+}
+function loadRoutes(){return JSON.parse(localStorage.getItem(storageKey)||'[]')}
+results.onclick=event=>{
+  const id=event.target.closest('[data-source]')?.dataset.source;
+  if(!id)return;
+  const item=fixtures.find(source=>source.id===id);
+  $('evidenceTitle').textContent=item.name;
+  $('evidencePage').textContent='模拟 PDF 物理页 '+item.page;
+  $('evidenceQuote').textContent=item.quote;
+  $('evidenceLimit').textContent=item.limit;
+  $('evidence').showModal();
+};
+$('saved').onclick=()=>{
+  const list=$('savedList');
+  try{
+    const saved=loadRoutes();
+    list.innerHTML=saved.length?saved.map((item,i)=>`<p><button type="button" data-restore="${i}">${esc(item.title)}</button></p>`).join(''):'<p>暂无已保存路线。</p>';
+    list.querySelectorAll('[data-restore]').forEach(button=>button.onclick=()=>{
+      const route=saved[Number(button.dataset.restore)];
+      $('savedDialog').close();
+      results.hidden=false;
+      results.innerHTML='<h2 id="resultTitle">已保存路线</h2>'+routeCard(route,'上次保存内容');
+      renderEditor(route);
+      results.scrollIntoView({block:'nearest'});
+    });
+  }catch{list.textContent='暂时无法读取保存记录。';}
+  $('savedDialog').showModal();
+};
+chooseMode('explore');
+</script>
+</html>
