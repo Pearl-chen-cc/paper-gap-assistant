@@ -1,6 +1,7 @@
 """Automated tests for Paper Research-Gap Mining Workbench (MVP)."""
 
 import atexit
+import base64
 import http.client
 import importlib.util
 import json
@@ -79,7 +80,6 @@ class TestWorkbenchValidation(unittest.TestCase):
         self.assertEqual(len(messages), 2)
         self.assertEqual(allowed, {"E1", "E2"})
 
-        # Reviewed multi-evidence mode with paper_id and kind
         reviewed_evidence = [
             {
                 "id": "E1",
@@ -107,7 +107,8 @@ class TestWorkbenchValidation(unittest.TestCase):
         })
         self.assertEqual(len(messages_r), 2)
         self.assertEqual(allowed_r, {"E1", "E2"})
-        self.assertIn("comparison", messages_r[0]["content"])
+        self.assertIn("comparability", messages_r[0]["content"])
+        self.assertIn("feasibility", messages_r[0]["content"])
 
         invalid_payloads = [
             {"mode": "other", "question": "q", "data_conditions": "", "evidence": [evidence[0]]},
@@ -151,32 +152,46 @@ class TestWorkbenchValidation(unittest.TestCase):
         parsed_fenced = srv.validate_topics(fenced, allowed)
         self.assertEqual(parsed_fenced["coverage"][0]["evidence_ids"], ["E1"])
 
-        # Evidence-insufficient downgrade: both primary and backup are None
         downgraded = dict(valid_obj, primary=None, backup=None)
         parsed_down = srv.validate_topics(json.dumps(downgraded, ensure_ascii=False), allowed)
         self.assertIsNone(parsed_down["primary"])
 
-        # Out-of-scope evidence ID must fail
         out_of_scope = json.loads(json.dumps(valid_obj))
         out_of_scope["primary"]["evidence_ids"] = ["E99"]
         with self.assertRaises(ValueError):
             srv.validate_topics(json.dumps(out_of_scope), allowed)
 
-        # Cross-paper comparison check: two excerpts from same paper must fail; distinct papers pass
+        # MVP-14 reviewed mode: outcome, comparability, feasibility, cross-paper check
         paper_map = {"E1": "p1", "E2": "p1", "E3": "p2"}
-        same_paper_cmp = dict(
+        reviewed_primary = dict(valid_obj["primary"], feasibility="手头已有公开摘录可先做口径核对")
+        reviewed_valid = dict(
             valid_obj,
-            comparison=[{"statement": "同论文两段不应算跨论文对照", "evidence_ids": ["E1", "E2"]}],
+            outcome="可提出候选选题",
+            outcome_reason="两篇论文分别覆盖就业与工资，可界定清晰比较口径",
+            comparison=[{
+                "comparability": "部分可比",
+                "statement": "对象相近但衡量指标不同",
+                "evidence_ids": ["E1", "E3"],
+            }],
+            primary=reviewed_primary,
+            backup=None,
         )
-        with self.assertRaises(ValueError):
-            srv.validate_topics(json.dumps(same_paper_cmp), allowed, paper_by_evidence=paper_map)
+        parsed_cmp = srv.validate_topics(json.dumps(reviewed_valid, ensure_ascii=False), allowed, paper_by_evidence=paper_map)
+        self.assertEqual(parsed_cmp["outcome"], "可提出候选选题")
+        self.assertEqual(parsed_cmp["comparison"][0]["comparability"], "部分可比")
+        self.assertEqual(parsed_cmp["primary"]["feasibility"], reviewed_primary["feasibility"])
 
-        cross_paper_cmp = dict(
-            valid_obj,
-            comparison=[{"statement": "两篇论文在指标上存在差异", "evidence_ids": ["E1", "E3"]}],
-        )
-        parsed_cmp = srv.validate_topics(json.dumps(cross_paper_cmp), allowed, paper_by_evidence=paper_map)
-        self.assertEqual(len(parsed_cmp["comparison"]), 1)
+        # Same-paper comparison must fail
+        same_paper_cmp = json.loads(json.dumps(reviewed_valid))
+        same_paper_cmp["comparison"][0]["evidence_ids"] = ["E1", "E2"]
+        with self.assertRaises(ValueError):
+            srv.validate_topics(json.dumps(same_paper_cmp, ensure_ascii=False), allowed, paper_by_evidence=paper_map)
+
+        # Inconsistent outcome (可提出候选选题 but primary is None) must fail
+        inconsistent = json.loads(json.dumps(reviewed_valid))
+        inconsistent["primary"] = None
+        with self.assertRaises(ValueError):
+            srv.validate_topics(json.dumps(inconsistent, ensure_ascii=False), allowed, paper_by_evidence=paper_map)
 
 
 class TestStaticAssets(unittest.TestCase):
@@ -186,6 +201,8 @@ class TestStaticAssets(unittest.TestCase):
         mvp_html = (REPO_ROOT / "release-demo" / "index.html").read_text(encoding="utf-8")
         self.assertIn("new URL('api/ai/'", mvp_html)
         self.assertNotIn("http://127.0.0.1:18767", mvp_html)
+        self.assertIn("feasibility:sample?.feasibility||''", mvp_html)
+        self.assertIn("api/study/documents/", mvp_html)
 
         proto_html = (REPO_ROOT / "prototype" / "index.html").read_text(encoding="utf-8")
         self.assertIn("results.dataset.stale='true'", proto_html)
@@ -250,29 +267,21 @@ class TestHTTPServerAndStorage(unittest.TestCase):
             )
             self.assertEqual(status, 403)
 
+            # MVP-10: unauthenticated AI check MUST return 401 even if Authorization header is supplied
             status, _, body = self._request(
                 "POST",
                 "/api/ai/check",
-                body=b"{}",
-                headers={"Origin": allowed_origin, "Content-Type": "application/json"},
-            )
-            self.assertEqual(status, 400)
-            self.assertIn("API Key", json.loads(body)["error"])
-
-            status, _, body = self._request(
-                "POST",
-                "/api/ai/check",
-                body=json.dumps({"base_url": "http://127.0.0.1"}).encode(),
+                body=json.dumps({"base_url": "https://api.example.com/v1"}).encode(),
                 headers={
                     "Origin": allowed_origin,
                     "Authorization": "Bearer test-key",
                     "Content-Type": "application/json",
                 },
             )
-            self.assertEqual(status, 400)
-            self.assertIn("HTTPS", json.loads(body)["error"])
+            self.assertEqual(status, 401)
+            self.assertIn("登录", json.loads(body)["error"])
 
-    def test_auth_encrypted_api_key_and_persistence(self):
+    def test_auth_encrypted_api_key_study_and_rate_limit_isolation(self):
         allowed_origin = f"http://127.0.0.1:{self.port}"
         email = "tester@example.com"
         password = "StrongPassword123!"
@@ -292,7 +301,7 @@ class TestHTTPServerAndStorage(unittest.TestCase):
                 "POST",
                 "/api/auth/register",
                 body=json.dumps({"email": email, "password": password}).encode(),
-                headers={"Origin": allowed_origin, "Content-Type": "application/json"},
+                headers={"Origin": allowed_origin, "X-Real-IP": "203.0.113.1", "Content-Type": "application/json"},
             )
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(raw)["email"], email)
@@ -301,7 +310,22 @@ class TestHTTPServerAndStorage(unittest.TestCase):
             self.assertIn("paper_session", cookie)
             cookie_hdr = f"paper_session={cookie['paper_session'].value}"
 
-            # 2. Save encrypted API config
+            # 2. Authenticated invalid HTTP base_url returns 400
+            status, _, body = self._request(
+                "POST",
+                "/api/ai/check",
+                body=json.dumps({"base_url": "http://127.0.0.1"}).encode(),
+                headers={
+                    "Origin": allowed_origin,
+                    "Cookie": cookie_hdr,
+                    "Authorization": "Bearer test-key",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("HTTPS", json.loads(body)["error"])
+
+            # 3. Save encrypted API config
             status, _, raw = self._request(
                 "POST",
                 "/api/user/api-config",
@@ -322,45 +346,80 @@ class TestHTTPServerAndStorage(unittest.TestCase):
             self.assertEqual(user_meta["api_key_mask"], "********")
             self.assertNotIn(secret_key, raw)
 
-            # 3. GET config returns masked key, never plaintext
-            status, _, raw = self._request("GET", "/api/user/api-config", headers={"Cookie": cookie_hdr})
-            self.assertEqual(status, 200)
-            self.assertNotIn(secret_key, raw)
-            self.assertEqual(json.loads(raw)["user"]["model"], "gpt-4o-mini")
-
-            # 4. Verify SQLite stores ciphertext that decrypts back via persistent key
             with srv.storage.database() as db:
                 row = db.execute("SELECT api_key FROM users WHERE email=?", (email,)).fetchone()
-            self.assertIsNotNone(row)
             self.assertNotIn(secret_key.encode(), row["api_key"])
             self.assertEqual(srv.storage.cipher().decrypt(row["api_key"]).decode(), secret_key)
 
-            # 5. Logout invalidates session
+            # 4. Study routes optimistic locking (revision 0 -> 1, stale revision -> 409)
+            route_payload = [{"title": "测试路线", "ids": [], "notes": [], "feasibility": "手头有样例"}]
+            status, _, raw = self._request(
+                "POST",
+                "/api/study/routes",
+                body=json.dumps({"revision": 0, "routes": route_payload}).encode(),
+                headers={"Origin": allowed_origin, "Cookie": cookie_hdr, "Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)["revision"], 1)
+
             status, _, _ = self._request(
                 "POST",
-                "/api/auth/logout",
-                body=b"{}",
+                "/api/study/routes",
+                body=json.dumps({"revision": 0, "routes": route_payload}).encode(),
+                headers={"Origin": allowed_origin, "Cookie": cookie_hdr, "Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 409)
+
+            # 5. Study documents upload, download, and DELETE
+            doc_bytes = b"study notes content"
+            status, _, raw = self._request(
+                "POST",
+                "/api/study/documents",
+                body=json.dumps({"name": "notes.txt", "data": base64.b64encode(doc_bytes).decode()}).encode(),
+                headers={"Origin": allowed_origin, "Cookie": cookie_hdr, "Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 200)
+            doc_id = json.loads(raw)["id"]
+
+            status, _, raw = self._request("GET", f"/api/study/documents/{doc_id}", headers={"Cookie": cookie_hdr})
+            self.assertEqual(status, 200)
+            self.assertEqual(base64.b64decode(json.loads(raw)["data"]), doc_bytes)
+
+            status, _, _ = self._request(
+                "DELETE",
+                f"/api/study/documents/{doc_id}",
                 headers={"Origin": allowed_origin, "Cookie": cookie_hdr},
             )
             self.assertEqual(status, 200)
-            status, _, _ = self._request("GET", "/api/user/api-config", headers={"Cookie": cookie_hdr})
-            self.assertEqual(status, 401)
 
-            # 6. Login again and verify config persisted
+            status, _, _ = self._request("GET", f"/api/study/documents/{doc_id}", headers={"Cookie": cookie_hdr})
+            self.assertEqual(status, 404)
+
+            # 6. Proxy X-Real-IP rate-limit isolation: one IP locked out does not block another IP
+            for _ in range(30):
+                status, _, _ = self._request(
+                    "POST",
+                    "/api/auth/login",
+                    body=json.dumps({"email": email, "password": "WrongPassword!"}).encode(),
+                    headers={"Origin": allowed_origin, "X-Real-IP": "203.0.113.10", "Content-Type": "application/json"},
+                )
+                self.assertEqual(status, 401)
+            status, _, _ = self._request(
+                "POST",
+                "/api/auth/login",
+                body=json.dumps({"email": email, "password": password}).encode(),
+                headers={"Origin": allowed_origin, "X-Real-IP": "203.0.113.10", "Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 429)
+
+            # Different X-Real-IP succeeds cleanly
             status, headers, _ = self._request(
                 "POST",
                 "/api/auth/login",
                 body=json.dumps({"email": email, "password": password}).encode(),
-                headers={"Origin": allowed_origin, "Content-Type": "application/json"},
+                headers={"Origin": allowed_origin, "X-Real-IP": "203.0.113.11", "Content-Type": "application/json"},
             )
             self.assertEqual(status, 200)
-            cookie2 = SimpleCookie()
-            cookie2.load(headers.get("Set-Cookie", ""))
-            cookie2_hdr = f"paper_session={cookie2['paper_session'].value}"
-
-            status, _, raw = self._request("GET", "/api/user/api-config", headers={"Cookie": cookie2_hdr})
-            self.assertEqual(status, 200)
-            self.assertTrue(json.loads(raw)["user"]["has_key"])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -58,6 +59,13 @@ def setup():
             CREATE TABLE IF NOT EXISTS profiles(
                 user_id INTEGER PRIMARY KEY REFERENCES users(id), interests TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS study_routes(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id), revision INTEGER NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS study_documents(
+                user_id INTEGER NOT NULL REFERENCES users(id), id TEXT NOT NULL,
+                name TEXT NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(user_id,id)
+            );
             CREATE TABLE IF NOT EXISTS auth_attempts(
                 address TEXT PRIMARY KEY, since INTEGER NOT NULL, count INTEGER NOT NULL
             );
@@ -99,6 +107,18 @@ def session_cookie(token, secure, age):
     return cookie + ("; Secure" if secure else "")
 
 
+def client_address(handler):
+    peer = handler.client_address[0]
+    if peer in ("127.0.0.1", "::1"):
+        real_ip = handler.headers.get("X-Real-IP", "").strip()
+        if real_ip:
+            try:
+                return str(ipaddress.ip_address(real_ip))
+            except ValueError:
+                pass
+    return peer
+
+
 def authenticate(handler, data, path):
     email, password = data.get("email"), data.get("password")
     if (not isinstance(email, str) or len(email) > 254
@@ -110,12 +130,13 @@ def authenticate(handler, data, path):
     salt = secrets.token_bytes(16)
     with database() as db:
         db.execute("DELETE FROM auth_attempts WHERE since<=?", (now-300,))
-        address = handler.client_address[0]
-        db.execute("""INSERT INTO auth_attempts VALUES(?,?,1)
-                      ON CONFLICT(address) DO UPDATE SET count=count+1""", (address,now))
-        if db.execute("SELECT count FROM auth_attempts WHERE address=?", (address,)).fetchone()[0]>30:
+        address = client_address(handler)
+        attempt_row = db.execute("SELECT count FROM auth_attempts WHERE address=?", (address,)).fetchone()
+        if attempt_row and attempt_row[0] >= 30:
             return 429, {"error": "尝试次数过多，请五分钟后重试。"}, None
         if path.endswith("/register"):
+            db.execute("""INSERT INTO auth_attempts VALUES(?,?,1)
+                          ON CONFLICT(address) DO UPDATE SET count=count+1""", (address,now))
             try:
                 user_id = db.execute("INSERT INTO users(email,salt,password) VALUES(?,?,?)",
                                      (email,salt,password_hash(password,salt))).lastrowid
@@ -125,7 +146,10 @@ def authenticate(handler, data, path):
             user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
             candidate = password_hash(password, user["salt"] if user else salt)
             if not user or not hmac.compare_digest(user["password"], candidate):
+                db.execute("""INSERT INTO auth_attempts VALUES(?,?,1)
+                              ON CONFLICT(address) DO UPDATE SET count=count+1""", (address,now))
                 return 401, {"error": "邮箱或密码错误。"}, None
+            db.execute("DELETE FROM auth_attempts WHERE address=?", (address,))
             user_id = user["id"]
         token = secrets.token_urlsafe(32)
         db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, token_hash(session_token(handler))))
@@ -139,8 +163,69 @@ def metadata(user):
             "api_key_mask": "********" if user["api_key"] else None}
 
 
+def study_get(handler, path):
+    user = user_for(handler)
+    if not user:
+        handler.reply(401, {"error": "请先登录。"})
+        return
+    with database() as db:
+        if path == "/api/study":
+            routes = db.execute("SELECT revision,payload FROM study_routes WHERE user_id=?", (user["id"],)).fetchone()
+            documents = db.execute("""SELECT id,name,length(data) AS size,created FROM study_documents
+                                      WHERE user_id=? ORDER BY created DESC,id""", (user["id"],)).fetchall()
+            handler.reply(200, {"revision": routes[0] if routes else 0,
+                                "routes": json.loads(routes[1]) if routes else [], "documents": [dict(row) for row in documents]})
+        else:
+            document = db.execute("SELECT name,data FROM study_documents WHERE user_id=? AND id=?",
+                                  (user["id"], path.rsplit("/", 1)[-1])).fetchone()
+            if not document:
+                handler.reply(404, {"error": "找不到过程文档。"})
+                return
+            handler.reply(200, {"name": document[0], "data": base64.b64encode(document[1]).decode()})
+
+
+def study_post(handler, path, uid):
+    data = handler.read_json(14_100_000 if path == "/api/study/documents" else 4_000_000)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if path == "/api/study/routes":
+            routes, revision = data["routes"], data["revision"]
+            if type(revision) is not int or not isinstance(routes, list) or any(
+                not isinstance(route, dict) or not isinstance(route.get("title"), str)
+                or not isinstance(route.get("ids"), list) or not isinstance(route.get("notes"), list)
+                for route in routes
+            ):
+                raise ValueError
+            row = db.execute("SELECT revision FROM study_routes WHERE user_id=?", (uid,)).fetchone()
+            if revision != (row[0] if row else 0):
+                handler.reply(409, {"error": "另一设备已更新学习档案。请先复制当前改动，再刷新查看最新版本。"})
+                return
+            db.execute("""INSERT INTO study_routes VALUES(?,?,?) ON CONFLICT(user_id)
+                          DO UPDATE SET revision=excluded.revision,payload=excluded.payload""",
+                       (uid, revision + 1, json.dumps(routes, ensure_ascii=False)))
+            result = {"revision": revision + 1}
+        else:
+            name = data["name"]
+            if not isinstance(name, str) or not 0 < len(name.strip()) <= 180 or re.search(r"[\x00-\x1f/\\]", name):
+                raise ValueError
+            blob = base64.b64decode(data["data"], validate=True)
+            if not 0 < len(blob) <= 10 * 1024 * 1024:
+                raise ValueError
+            total = db.execute("SELECT COALESCE(SUM(length(data)),0) FROM study_documents WHERE user_id=?", (uid,)).fetchone()[0]
+            if total + len(blob) > 100 * 1024 * 1024:
+                handler.reply(413, {"error": "过程文档已达到 100 MB 的账号容量。"})
+                return
+            identifier = secrets.token_hex(16)
+            db.execute("INSERT INTO study_documents VALUES(?,?,?,?,?)", (uid, identifier, name, blob, int(time.time())))
+            result = {"id": identifier}
+    handler.reply(200, result)
+
+
 def get(handler):
     path = handler.path
+    if path == "/api/study" or path.startswith("/api/study/documents/"):
+        study_get(handler, path)
+        return True
     if path not in {"/api/account", "/api/library"} and not path.startswith("/api/library/pdf/"):
         return False
     user = user_for(handler)
@@ -188,6 +273,9 @@ def post(handler, path, origin, validate_base):
         handler.reply(401, {"error":"请先注册或登录。"})
         return
     uid = user["id"]
+    if path in ("/api/study/routes", "/api/study/documents"):
+        study_post(handler, path, uid)
+        return
     if path == "/api/account/logout":
         with database() as db:
             db.execute("DELETE FROM sessions WHERE token=?", (token_hash(session_token(handler)),))
@@ -252,6 +340,7 @@ def post(handler, path, origin, validate_base):
                               ON CONFLICT(user_id,id) DO UPDATE SET metadata=excluded.metadata
                               WHERE papers.pdf IS NULL""",(uid,identifier,json.dumps(paper,ensure_ascii=False)))
             else:
+                db.execute("BEGIN IMMEDIATE")
                 existing = db.execute("SELECT metadata FROM papers WHERE user_id=? AND id=? AND pdf IS NOT NULL",
                                       (uid,identifier)).fetchone()
                 if not existing:

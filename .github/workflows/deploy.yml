@@ -84,8 +84,8 @@ jobs:
           curl -fsS -I "http://${DEPLOY_HOST}/paper/samples/fictional-english-study.pdf" | grep -q "200"
           curl -fsS "http://${DEPLOY_HOST}/paper/api/auth/me" | grep -q '"user"'
           CODE_VALID=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: http://${DEPLOY_HOST}" -H "Content-Type: application/json" -d '{}' "http://${DEPLOY_HOST}/paper/api/ai/check")
-          echo "Valid origin check HTTP code: $CODE_VALID"
-          test "$CODE_VALID" = "400"
+          echo "Valid origin unauthenticated check HTTP code: $CODE_VALID"
+          test "$CODE_VALID" = "401"
           CODE_EVIL=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: https://evil.example" -H "Content-Type: application/json" -d '{}' "http://${DEPLOY_HOST}/paper/api/ai/check")
           echo "Evil origin check HTTP code: $CODE_EVIL"
           test "$CODE_EVIL" = "403"

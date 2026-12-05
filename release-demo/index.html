@@ -324,6 +324,14 @@ main:has(#view[data-screen="home"]) .crumb{display:none}
 .topic-read-state{flex:none;font-size:.8em;font-weight:normal;color:var(--muted)}
 .topic-read-state.is-read{color:#315b42}
 .topic-selection-count{font-weight:600}
+.reader-mode{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;flex:none}
+.reader-mode .btn{padding:6px 12px;font-size:.9rem}
+.reader-mode [aria-pressed=true]{background:#ede0cb;border-color:#8a694d}
+.reader-pdf-stage{flex:1;min-height:0;overflow:auto;padding:clamp(10px,2vw,22px);background:#eae2d5;border:1px solid var(--line);border-radius:8px}
+.reader-pdf-stage canvas{display:block;max-width:100%;height:auto;margin:auto;background:white;box-shadow:0 4px 18px #44332126}
+.reader-pdf-stage [data-pdf-status]:empty{display:none}
+.reader-original :is(.reading-text,.reader-selection-tools,.reader-pdf-stage)[hidden]{display:none}
+@media(max-width:720px){.reader-pdf-stage{max-height:55dvh}}
 .reader-original label{margin:0}
 .reader-translation{flex:none;margin-bottom:12px;padding:12px 14px;background:#f6eddf;border:1px solid var(--line);border-radius:8px}
 .reader-translation p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -335,8 +343,8 @@ main:has(#view[data-screen="home"]) .crumb{display:none}
 .reader-tools textarea{min-height:70px}
 @media(max-width:720px){.reader-columns{display:block;overflow:auto}.reader-original,.reader-tools{overflow:visible}.reader-original .reading-text{max-height:46dvh;flex:none}.reader-tools{border-left:0;border-top:1px solid var(--line)}}
 </style><style>.reader-pagination{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.reader-pagination .btn:disabled{opacity:.46;cursor:default}.reader-mark-highlight{background:#f3d58d}.reader-mark-underline{text-decoration:underline 2px #a2603c;text-underline-offset:.16em}</style></head>
-<body><header><div class="bar"><span class="brand"><i class="paper-mark" aria-hidden="true"></i><b>Paper</b><span class="brand-detail">论文工作台</span></span><div class="actions" style="margin:0"><button class="btn" type="button" id="paper-account">注册 / 登录</button><button class="btn" type="button" id="paper-ai-settings">AI 设置</button><button class="btn" type="button" id="paper-backup">备份与恢复</button></div></div></header>
-<main><div class="crumb"><span id="place">工作台 / 设想与选题</span><button id="home" hidden>返回选题首页</button></div><div id="view"></div><p id="status" role="status" class="notice"></p></main>
+<body><header><div class="bar"><span class="brand"><i class="paper-mark" aria-hidden="true"></i><b>Paper</b><span class="brand-detail">论文工作台</span></span><div class="actions" style="margin:0"><button class="btn" type="button" id="paper-account">注册 / 登录</button><button class="btn" type="button" id="paper-ai-settings">AI 设置</button><button id="paper-study" type="button" class="btn">学习档案</button><button class="btn" type="button" id="paper-backup">备份与恢复</button></div></div></header>
+<main><p id="study-sync-status" class="meta" role="status"></p><div class="crumb"><span id="place">工作台 / 设想与选题</span><button id="home" hidden>返回选题首页</button></div><div id="view"></div><p id="status" role="status" class="notice"></p></main>
 <div id="paper-dock"><div id="paper-nudge" hidden><p id="paper-nudge-text" role="status"></p><div class="actions"><button type="button" id="paper-open-nudge" class="btn">打开 Paper</button><button type="button" id="paper-dismiss-nudge" class="btn">稍后</button></div></div><section id="paper-panel" aria-label="Paper 论文助手" hidden><h2>Paper</h2><p id="paper-guide"></p><button type="button" id="paper-review-link" class="btn" hidden>打开研究复盘</button><p class="meta">本地文献检索 · 关键词匹配</p><div id="paper-messages" aria-live="polite"></div><form id="paper-form"><label for="paper-question">问问 Paper</label><input id="paper-question" maxlength="300" required placeholder="例如：哪些论文提到岗位技能？"><button class="btn primary">查找文献</button></form></section><button type="button" id="paper-toggle" class="btn" aria-controls="paper-panel" aria-expanded="false"><span class="paper-character" aria-hidden="true"><i class="paper-peek"></i><i class="paper-ledge"></i></span><span class="paper-caption">Paper</span></button></div>
 <div id="quick-nav"><nav id="quick-panel" aria-label="快速导航" hidden></nav><button type="button" id="quick-toggle" class="btn primary" aria-controls="quick-panel" aria-expanded="false">快速导航</button></div>
 <script data-source="pdf-local/compat.js">
@@ -429,7 +437,7 @@ window.MEMPdf = (() => {
       return Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
     }
   }
-  async function extract(file, progress) {
+  async function openDocument(file) {
     const lib = window.MEMpdfjs;
     if (!lib || !window.MEMpdfResources) throw new Error('PDF 组件未加载，请从完整预览目录打开页面');
     workerUrl ||= URL.createObjectURL(new Blob([
@@ -440,6 +448,10 @@ window.MEMPdf = (() => {
     const task=lib.getDocument({data:new Uint8Array(await file.arrayBuffer()), useWorkerFetch:false,
       BinaryDataFactory:LocalResources, isEvalSupported:false, disableFontFace:true, useSystemFonts:true,
       useWasm:false, verbosity:0});
+    return {task};
+  }
+  async function extract(file, progress) {
+    const {task}=await openDocument(file);
     let locked=false;
     task.onPassword = (updatePassword) => { locked=true; updatePassword(new Error('文档需要密码')); };
     try {
@@ -465,7 +477,7 @@ window.MEMPdf = (() => {
       throw new Error('无法解析 PDF，请检查文件是否完整。'+(e.message?'（'+e.message+'）':''));
     } finally { await task.destroy().catch(()=>{}); }
   }
-  return {extract};
+  return {extract,openDocument};
 })();
 
 </script>
@@ -653,7 +665,7 @@ paperAccount.open=async()=>{
   const user=paperAccount.user;
   for(const element of accountForm.querySelectorAll('label,button[value]'))element.hidden=Boolean(user);
   accountForm.querySelector('[data-logout]').hidden=!user;
-  accountStatus.textContent=user?'已登录 · '+user.email:'登录后可在服务器保存文献和 API Key。';
+  accountStatus.textContent=user?'已登录 · '+user.email:'请登录或注册 Paper 账号后配置 API Key 和使用 AI。';
   accountDialog.showModal();
 };
 document.querySelector('#paper-account').onclick=paperAccount.open;
@@ -759,7 +771,7 @@ window.MEMLibrary = (() => {
     const message = document.querySelector('#importReport');
     if (!message) return;
     message.textContent = [progress, report, storageMessage].filter(Boolean).join('\n');
-    document.querySelector('#pdfFiles').disabled = busy;
+    document.querySelector('#pdfFiles').disabled = busy || !paperAccount.user;
     document.querySelector('#libraryCount').textContent = records.size + ' 篇文献 · ' +
       [...records.values()].filter(p => p.read).length + ' 篇已读';
   }
@@ -775,11 +787,11 @@ window.MEMLibrary = (() => {
       <div class="library-head"><h1>Paper 阅读工具</h1><span id="libraryCount" class="meta"></span></div>
       <div class="lib-top">
         <section class="panel lib-drop" id="dropZone">
-          <h2>导入论文</h2><p class="meta">${paperAccount.user?'文件和页码证据保存到账号，支持 25 MB 以内的 PDF。':'游客模式下材料保留在当前浏览器。登录后可上传到账号。'}</p>
+          <h2>导入论文</h2><p class="meta">${paperAccount.user?'文件和页码证据保存到账号，支持 25 MB 以内的 PDF。':'请先登录，再导入 PDF 或补录论文。'}</p>
           <p class="meta">选择或拖入 PDF，支持多篇。正文在本机按页解析。</p>
-          <label class="btn primary" for="pdfFiles">选择 PDF 文件</label>
-          <input class="sr" id="pdfFiles" type="file" accept=".pdf,application/pdf" multiple aria-label="选择 PDF 文件">
-          <details class="lib-note-entry"><summary>用笔记补录已读论文</summary>
+          <button class="btn primary" type="button" data-pick-pdf>选择 PDF 文件</button>
+          <input hidden id="pdfFiles" type="file" accept=".pdf,application/pdf" multiple aria-label="选择 PDF 文件">
+          <details class="lib-note-entry" ${paperAccount.user?'':'hidden'}><summary>用笔记补录已读论文</summary>
             <form id="manualForm"><label for="manualTitle">论文题名</label>
             <input id="manualTitle" maxlength="300" required>
             <label for="manualNote">我的阅读笔记</label><textarea id="manualNote" maxlength="1800" required placeholder="记下研究对象、方法或值得借鉴的发现"></textarea>
@@ -797,6 +809,29 @@ window.MEMLibrary = (() => {
       if (event.target.matches('[data-note]')) draftNotes.set(event.target.dataset.note, event.target.value);
     });
     const input = document.querySelector('#pdfFiles');
+    const picker = document.querySelector('[data-pick-pdf]');
+    picker.onclick = async () => {
+      if(busy)return;
+      picker.disabled=true;
+      try{
+        const {user}=await paperAccount.send('auth/me');
+        if(!user){
+          paperAccount.user=null;
+          input.disabled=true;
+          await paperAccount.open();
+          return;
+        }
+        if(paperAccount.user?.id!==user.id){
+          location.reload();
+          return;
+        }
+        input.disabled=false;
+        input.click();
+      }catch(error){
+        report='无法确认登录状态：'+error.message;
+        announce();
+      }finally{picker.disabled=false;}
+    };
     input.onchange = () => { const files = [...input.files]; input.value = ''; importFiles(files); };
     const drop = document.querySelector('#dropZone');
     drop.ondragover = event => { event.preventDefault(); drop.classList.add('over'); };
@@ -812,7 +847,9 @@ window.MEMLibrary = (() => {
       if (here()) { renderTab(); statusLine.textContent = '已按当前兴趣与阅读记录更新。'; }
     };
     document.querySelector('#manualForm').onsubmit = async event => {
-      event.preventDefault(); const form = event.currentTarget;
+      event.preventDefault();
+      if(!paperAccount.user){await paperAccount.open();return;}
+      const form = event.currentTarget;
       const title = form.querySelector('#manualTitle').value.trim();
       const note = form.querySelector('#manualNote').value.trim();
       if (!title || !note) return;
@@ -832,8 +869,17 @@ window.MEMLibrary = (() => {
     renderTab();
   }
 
+  async function readOriginal(paper) {
+    if (paperAccount.user) {
+      const response = await fetch(new URL('api/library/pdf/'+encodeURIComponent(paper.id),location.href));
+      if (!response.ok) throw Error('账号中没有这份 PDF 原件，可切换到文字伴读。');
+      return response.blob();
+    }
+    return db ? requestValue(db.transaction('profile').objectStore('profile').get('pdf:'+paper.id)) : null;
+  }
   async function importFiles(files) {
     if (!files.length || busy) return;
+    if(!paperAccount.user){await paperAccount.open();return;}
     busy = true; report = ''; let added = 0, duplicates = 0;
     const problems = [];
     try {
@@ -842,8 +888,7 @@ window.MEMLibrary = (() => {
         progress = prefix; announce();
         try {
           if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw Error('请选择 PDF 文件');
-          const signedIn = Boolean(paperAccount.user);
-          if (signedIn && file.size > 25 * 1024 * 1024) throw Error('PDF 超过 25 MB');
+          if (file.size > 25 * 1024 * 1024) throw Error('PDF 超过 25 MB');
           let id = null;
           if (globalThis.crypto?.subtle) {
             const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
@@ -853,27 +898,18 @@ window.MEMLibrary = (() => {
           const parsed = await window.MEMPdf.extract(file, (done,total) => {
             progress = prefix + ' · ' + done + '/' + total + ' 页'; announce();
           });
-          if (!signedIn && !id) {
-            id = 'pdf-' + parsed.fingerprint + '-' + file.size;
-            if (records.has(id)) { duplicates++; continue; }
-          }
           const paper = { id, title: parsed.title || file.name.replace(/\.pdf$/i,''), filename: file.name,
             pageCount: parsed.pageCount, pages: parsed.pages, read: false, note: '', kind: 'pdf', added: Date.now() };
-          if(signedIn){
-            const encoded=await new Promise((resolve,reject)=>{
-              const reader=new FileReader();
-              reader.onload=()=>resolve(String(reader.result).split(',')[1]);
-              reader.onerror=()=>reject(Error('无法读取 PDF 文件。'));
-              reader.readAsDataURL(file);
-            });
-            const result = await paperAccount.send('library/upload',{paper,pdf:encoded},{signal:AbortSignal.timeout(90000)});
-            if (result.duplicate) { duplicates++; continue; }
-            paper.id = result.id;
-          }
+          const encoded=await new Promise((resolve,reject)=>{
+            const reader=new FileReader();
+            reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+            reader.onerror=()=>reject(Error('无法读取 PDF 文件。'));
+            reader.readAsDataURL(file);
+          });
+          const result = await paperAccount.send('library/upload',{paper,pdf:encoded},{signal:AbortSignal.timeout(90000)});
+          if (result.duplicate) { duplicates++; continue; }
+          paper.id = result.id;
           records.set(paper.id, paper); revision++; added++;
-          if (!signedIn && !(await save('papers', paper))) {
-            problems.push(file.name + '：浏览器存储不可用，本次导入仅在当前页面保留。');
-          }
           if (!paper.pages.some(p => p.text.trim())) problems.push(file.name + '：未提取到正文，可补充文本版或录入阅读笔记。');
         } catch (error) { problems.push(file.name + '：' + (error.message || '解析失败')); }
       }
@@ -940,11 +976,12 @@ window.MEMLibrary = (() => {
 
   const readingFields = ['研究对象','数据','指标','方法','适用范围'];
   function reader(paper) {
-    if (!paper.pages.some(page => page.text.trim())) return '<p class="meta">暂无可批注的正文，可补录阅读笔记。</p>';
+    if (paper.kind!=='pdf' && !paper.pages.some(page => page.text.trim())) return '<p class="meta">暂无可批注的正文，可补录阅读笔记。</p>';
     return `<dialog class="paper-reader-window" data-reader="${esc(paper.id)}" aria-labelledby="reader-title-${esc(paper.id)}">
       <header class="reader-header"><h2 id="reader-title-${esc(paper.id)}">${esc(paper.title)}</h2>
       ${paperAccount.user?`<a class="btn" href="api/library/pdf/${encodeURIComponent(paper.id)}" target="_blank" rel="noopener">打开 PDF 原件</a>`:''}<button class="btn" type="button" data-close-reader autofocus>关闭阅读</button></header>
       <div class="reader-columns"><section class="reader-original">
+      ${paper.kind==='pdf'?'<div class="reader-mode"><button class="btn" type="button" data-pdf-view aria-pressed="false">PDF 原版</button><button class="btn" type="button" data-text-view aria-pressed="true">文字伴读</button></div>':''}
       <div class="actions reader-selection-tools"><button class="btn" type="button" data-quote>引用选中的原文</button><button class="btn" type="button" data-translate-selection>翻译选中文字</button><button class="btn" type="button" data-mark="highlight">加高光</button><button class="btn" type="button" data-mark="underline">加下划线</button></div>
       <section class="reader-translation" data-translation hidden aria-label="中文伴读">
         <div><strong>中文伴读</strong><span class="meta"> · 机器翻译</span></div>
@@ -952,8 +989,11 @@ window.MEMLibrary = (() => {
         <p data-translated hidden></p>
         <button class="btn" type="button" data-close-translation>收起译文</button>
       </section>
+      <div class="reader-pdf-stage" data-pdf-stage hidden tabindex="0" aria-label="PDF 原版页面">
+        <p data-pdf-status role="status"></p><div data-pdf-sheet></div>
+      </div>
       <pre class="reading-text" tabindex="0"></pre>
-      <div class="reader-pagination"><button class="btn" type="button" data-step="-1">上一页</button><label>PDF 页码 <select data-page>${paper.pages.filter(page=>page.text.trim()).map(page=>'<option>'+page.page+'</option>').join('')}</select></label><button class="btn" type="button" data-step="1">下一页</button></div>
+      <div class="reader-pagination"><button class="btn" type="button" data-step="-1">上一页</button><label>PDF 页码 <select data-page>${(paper.pageCount?Array.from({length:paper.pageCount},(_,i)=>i+1):paper.pages.map(page=>page.page)).map(number=>'<option>'+number+'</option>').join('')}</select></label><button class="btn" type="button" data-step="1">下一页</button></div>
       </section><section class="reader-tools">
       <label>原文摘录<textarea data-excerpt readonly></textarea></label>
       <form data-annotation>
@@ -1027,6 +1067,79 @@ window.MEMLibrary = (() => {
         if(translationRequest===request)translationRequest=null;
       }
     };
+    const pdfView=panel.querySelector('[data-pdf-view]');
+    const textView=panel.querySelector('[data-text-view]');
+    const pdfStage=panel.querySelector('[data-pdf-stage]');
+    const pdfStatus=panel.querySelector('[data-pdf-status]');
+    const pdfSheet=panel.querySelector('[data-pdf-sheet]');
+    const selectionTools=panel.querySelector('.reader-selection-tools');
+    let pdfSession, renderTask, renderVersion=0;
+    async function renderOriginal(){
+      const version=++renderVersion;
+      renderTask?.cancel();
+      pdfSheet.replaceChildren();
+      pdfStatus.textContent='正在载入 PDF 原版…';
+      try{
+        if(!pdfSession){
+          const session={};
+          session.document=(async()=>{
+            const file=await readOriginal(paper);
+            if(!file)throw Error('这篇旧记录只保留了文字。登录后可将原 PDF 导入账号文献库。');
+            const {task}=await MEMPdf.openDocument(file);
+            if(pdfSession!==session){void task.destroy().catch(()=>{});return null;}
+            session.task=task;
+            task.onPassword=update=>update(new Error('PDF 需要密码'));
+            return task.promise;
+          })();
+          pdfSession=session;
+        }
+        const document=await pdfSession.document;
+        if(version!==renderVersion || !document)return;
+        const pdfPage=await document.getPage(Number(page.value));
+        if(version!==renderVersion)return;
+        const base=pdfPage.getViewport({scale:1});
+        const available=Math.max(160,pdfStage.clientWidth-48);
+        const viewport=pdfPage.getViewport({scale:available/base.width});
+        const ratio=Math.min(window.devicePixelRatio||1,2,4096/Math.max(viewport.width,viewport.height));
+        const canvas=window.document.createElement('canvas');
+        canvas.width=Math.max(1,Math.floor(viewport.width*ratio));
+        canvas.height=Math.max(1,Math.floor(viewport.height*ratio));
+        canvas.style.width=viewport.width+'px';
+        canvas.setAttribute('aria-label','PDF 第 '+page.value+' 页');
+        renderTask=pdfPage.render({canvas,viewport,transform:[ratio,0,0,ratio,0,0]});
+        await renderTask.promise;
+        if(version!==renderVersion)return;
+        pdfSheet.replaceChildren(canvas);
+        pdfStage.scrollTop=0;
+        pdfStatus.textContent='';
+      }catch(error){
+        if(version===renderVersion)pdfStatus.textContent=error.message||'暂时无法显示 PDF 原版。';
+      }
+    }
+    function viewMode(showPdf){
+      original.hidden=selectionTools.hidden=showPdf;
+      pdfStage.hidden=!showPdf;
+      pdfView?.setAttribute('aria-pressed',String(showPdf));
+      textView?.setAttribute('aria-pressed',String(!showPdf));
+      if(showPdf){clearTranslation();void renderOriginal();}
+      else{renderVersion++;renderTask?.cancel();}
+    }
+    if(pdfView){
+      pdfView.onclick=()=>viewMode(true);
+      textView.onclick=()=>viewMode(false);
+      panel.openOriginal=async()=>{
+        try{
+          if((paperAccount.user||await readOriginal(paper)) && panel.open && pdfView.getAttribute('aria-pressed')==='false')viewMode(true);
+        }catch{/* The text view is already available. */}
+      };
+      panel.addEventListener('close',()=>{
+        viewMode(false);
+        const task=pdfSession?.task;
+        pdfSession=null;
+        if(task)void task.destroy().catch(()=>{});
+        pdfSheet.replaceChildren();
+      });
+    }
     function showAnnotations() {
       panel.querySelector('[data-annotations]').innerHTML=(paper.annotations||[]).map(item =>
         '<section class="panel"><strong>'+esc(item.dimension)+'</strong>'+citation({...item,title:paper.title})+'<p class="note">'+esc(item.comment)+'</p></section>').join('');
@@ -1035,6 +1148,7 @@ window.MEMLibrary = (() => {
       const text=paper.pages.find(item=>item.page===Number(page.value))?.text||'';
       const marks=(paper.marks||[]).filter(mark=>mark.page===Number(page.value)&&mark.start>=0&&mark.end<=text.length&&mark.end>mark.start);
       const boundaries=[...new Set([0,text.length,...marks.flatMap(mark=>[mark.start,mark.end])])].sort((a,b)=>a-b);
+      if(!text){original.textContent='本页无可选文字，可切到 PDF 原版阅读。';return;}
       original.replaceChildren(...boundaries.slice(1).map((end,i)=>{
         const start=boundaries[i];
         const span=document.createElement('span');
@@ -1076,6 +1190,7 @@ window.MEMLibrary = (() => {
     }
     page.onchange=()=>{
       renderMarks();
+      if(!pdfStage.hidden)void renderOriginal();
       original.scrollTop=0;
       steps[0].disabled=page.selectedIndex<=0;
       steps[1].disabled=page.selectedIndex>=page.options.length-1;
@@ -1209,7 +1324,7 @@ window.MEMLibrary = (() => {
       <p class="lib-label">${esc(pageInfo)}${paper.filename?' · '+esc(paper.filename):''}</p>
       <ul class="lib-fit-list">${fit.reasons.map(r=>'<li>'+esc(r)+'</li>').join('')}</ul>
       ${fit.evidence.map(e => citation({...e,title:paper.title})).join('')}
-      ${paper.pages.some(page=>page.text.trim())?'<div class="actions"><button class="btn primary" type="button" data-open-reader>打开 Paper 阅读</button></div>':''}
+      ${(paper.kind==='pdf'||paper.pages.some(page=>page.text.trim()))?'<div class="actions"><button class="btn primary" type="button" data-open-reader>打开 Paper 阅读</button></div>':''}
       ${reader(paper)}
       <details><summary>阅读笔记${paper.note?' · 已记录':''}</summary>
       <textarea data-note="${id}" maxlength="1800" aria-label="阅读笔记">${esc(draftNotes.get(paper.id) ?? paper.note)}</textarea>
@@ -1251,7 +1366,7 @@ window.MEMLibrary = (() => {
     content.querySelectorAll('[data-reader]').forEach(bindReader);
     content.querySelectorAll('[data-open-reader]').forEach(button=>button.onclick=()=>{
       const panel=button.closest('.lib-paper').querySelector('[data-reader]');
-      if(!panel.open)panel.showModal();
+      if(!panel.open){panel.showModal();void panel.openOriginal?.();}
     });
     const sort=document.querySelector('#readingSort');
     sort.value=readingSort;
@@ -1262,8 +1377,10 @@ window.MEMLibrary = (() => {
     if(previous) previous.onclick=()=>{pageIndex--;renderTab()};
     if(next) next.onclick=()=>{pageIndex++;renderTab()};
     content.querySelectorAll('[data-read]').forEach(box => box.onchange=async()=>{
-      const p = records.get(box.dataset.read); p.read = box.checked; revision++;
-      await save('papers',p); renderTab();
+      const p = records.get(box.dataset.read);
+      box.disabled=true;
+      if(await save('papers',{...p,read:box.checked})){p.read=box.checked;revision++;}
+      renderTab();
     });
     content.querySelectorAll('[data-save-note]').forEach(b => b.onclick=async()=>{
       const p=records.get(b.dataset.saveNote);
@@ -1394,7 +1511,7 @@ window.MEMLibrary = (() => {
         status.textContent='请选择 1–48 条证据。';return;
       }
       if(!paperAI.configured()){
-        status.textContent='请先配置模型，原输入已保留。';paperAI.open();return;
+        status.textContent=paperAccount.user?'请先配置模型，原输入已保留。':'请先登录 Paper，再使用 AI 生成选题。';paperAI.open();return;
       }
       const idleLabel=button.textContent;
       button.disabled=true;
@@ -1414,14 +1531,15 @@ window.MEMLibrary = (() => {
         result.innerHTML=`<section class="panel"><h2>本轮证据范围</h2><p>${[...new Set(evidence.map(item=>esc(item.title)))].join('、')}</p>
           <p class="meta">以下为本轮所选材料的覆盖判断，请核对摘录。领域空白需另行检索验证。</p>
           ${response.coverage.map(item=>'<p>'+esc(item.statement)+'</p>'+citations(item)).join('')}
-          ${response.comparison?.length?`<h2>跨论文对照</h2>${response.comparison.map(item=>'<p>'+esc(item.statement)+'</p>'+citations(item)).join('')}`:''}
-          <h2>补读方向</h2>${response.gaps.map(item=>`<article><h3>${esc(item.angle)}</h3><p>${esc(item.reason)}</p>
-          <p>${esc(item.literature_type)} · ${esc(item.keywords_zh)} / ${esc(item.keywords_en)}</p>${citations(item)}</article>`).join('')}
+          <h2>${esc(response.outcome)}</h2><p>${esc(response.outcome_reason)}</p>
+          ${response.comparison?.length?`<h2>跨论文对照</h2>${response.comparison.map(item=>'<p><strong>'+esc(item.comparability)+'</strong> · '+esc(item.statement)+'</p>'+citations(item)).join('')}`:''}
+          <h2>补读方向</h2>${response.gaps.length?response.gaps.map(item=>`<article><h3>${esc(item.angle)}</h3><p>${esc(item.reason)}</p>
+          <p>${esc(item.literature_type)} · ${esc(item.keywords_zh)} / ${esc(item.keywords_en)}</p>${citations(item)}</article>`).join(''):'<p>本轮没有提出具体补读方向。</p>'}
         </section>
         ${routesToEdit.map((item,i)=>`<article class="panel"><h2>${i?'备选':'主选题'} · ${esc(item.title)}</h2>
         <p>研究问题 · ${esc(item.question)}</p><p>方法 · ${esc(item.method)}</p><p>数据 · ${esc(item.data)}</p>
-        <p>边界 · ${esc(item.boundary)}</p><p>最小验证 · ${esc(item.next)}</p>
-        ${citations(item)}<button class="btn primary" type="button" data-topic-route="${i}">编辑并保存这条路线</button></article>`).join('')||'<p class="panel">当前材料不足以提出可核查题目。请按建议补证后重试。</p>'}`;
+        <p>手头数据的可行性 · ${esc(item.feasibility)}</p><p>边界 · ${esc(item.boundary)}</p><p>最小验证 · ${esc(item.next)}</p>
+        ${citations(item)}<button class="btn primary" type="button" data-topic-route="${i}">编辑并保存这条路线</button></article>`).join('')||'<p class="panel">本轮未提出候选选题。</p>'}`;
         result.querySelectorAll('[data-topic-route]').forEach(control=>control.onclick=()=>{
           if(snapshot!==inputsChanged){
             status.textContent='请先用当前输入重新分析。';return;
@@ -1472,7 +1590,28 @@ if(paperAccount.user)key+='-account-'+paperAccount.user.id;
 try{const data=JSON.parse(localStorage.getItem(key)||'[]');if(Array.isArray(data))routes=data.filter(r=>r&&typeof r.title==='string'&&Array.isArray(r.ids)&&r.ids.every(i=>Number.isInteger(i)&&papers[i])&&Array.isArray(r.notes))}catch{}
 }
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function persist(){try{localStorage.setItem(key,JSON.stringify(routes));return true}catch{return false}}
+let studyRevision=null, studyQueue=Promise.resolve();
+function studyStatus(message){
+  document.querySelector('#study-sync-status').textContent=message;
+}
+function persist(){
+  try{
+    const snapshot=JSON.stringify(routes);
+    localStorage.setItem(key,snapshot);
+    if(paperAccount.user){
+      studyStatus('本机草稿已保存，正在同步学习档案…');
+      studyQueue=studyQueue.then(async()=>{
+        try{
+          if(studyRevision===null)throw Error('学习档案版本未加载。');
+          const data=await paperAccount.send('study/routes',{revision:studyRevision,routes:JSON.parse(snapshot)});
+          studyRevision=data.revision;
+          studyStatus('学习档案已同步到账号。');
+        }catch(error){studyStatus('本机草稿已保存，账号同步失败：'+error.message);}
+      });
+    }
+    return true;
+  }catch{return false;}
+}
 function begin(pos,back=true){view.dataset.screen='route';document.querySelector('#place').textContent='工作台 / '+pos;document.querySelector('#home').hidden=!back;statusLine.textContent='';window.scrollTo(0,0)}
 function source(i){const p=papers[i];return '<details><summary>'+esc(p.name)+' <span class="meta">'+p.code+' · PDF 第 '+p.page+' 页</span></summary><div class="quote"><blockquote>'+esc(p.quote)+'</blockquote><p>'+p.why+'</p></div></details>'}
 function menu(){
@@ -1509,7 +1648,7 @@ function explore(){if(window.MEMLibrary?.hasProfile()){window.MEMLibrary.open('d
 function edit(sample){const citations=sample?.sources||[];const personalSources=!citations.length?MEMLibrary.evidenceChoices():[];begin(mode==='verify'?'验证已有想法':'起草路线');view.innerHTML='<h1>'+(mode==='verify'?'验证已有想法':'起草研究路线')+'</h1><p class="intro">对照文献依据，写下问题、手头材料和可以先做的小验证。</p><form id="editor" class="panel"><label for="question">研究问题</label><input required maxlength="240" id="question" placeholder="例如，预约和到场如何分别记录？" value="'+esc(sample?.title||'')+'"><div class="grid"><div><label for="material">我能获得的数据</label><textarea id="material" required maxlength="800" placeholder="例如，两周的模拟预约记录">'+esc(sample?.data||'')+'</textarea></div><div><label for="step">最小验证步骤</label><textarea id="step" required maxlength="800" placeholder="先用什么小样本判断能否继续？">'+esc(sample?.next||'')+'</textarea></div></div>'+(citations.length?'<h3 class="evidence-title">命题依据</h3>'+citations.map(MEMLibrary.citation).join(''):'<label for="evidence">用哪篇文献核对？</label><select id="evidence" style="font:inherit;max-width:100%;padding:6px">'+personalSources.map((item,i)=>'<option value="library-'+i+'" '+(!sample&&i===0?'selected':'')+'>'+esc(item.title)+'</option>').join('')+papers.map((p,i)=>'<option value="'+i+'" '+(i===(sample?.ids[0]??(personalSources.length?-1:2))?'selected':'')+'>'+p.code+' · '+esc(p.name)+'</option>').join('')+'</select><div id="inlineSource"></div>')+'<div class="actions"><button class="btn primary" type="submit">保存路线并查看下一步</button></div></form>';
  const e=document.querySelector('#evidence');function selectedPersonal(){return e?.value.startsWith('library-')?personalSources[Number(e.value.slice(8))]:null}
  function update(){const ref=selectedPersonal();document.querySelector('#inlineSource').innerHTML=ref?MEMLibrary.citation(ref):source(Number(e.value))}if(e){e.onchange=update;update()}
- document.querySelector('#editor').onsubmit=event=>{event.preventDefault();const fields=['question','material','step'].map(id=>document.getElementById(id));for(const f of fields){if(!f.value.trim()){f.value='';f.reportValidity();return}}const [title,data,next]=fields.map(f=>f.value.trim());routes.unshift({title,data,next,ids:e&&!selectedPersonal()?[Number(e.value)]:[],sources:selectedPersonal()?[selectedPersonal()]:citations,question:sample?.question||'',method:sample?.method||'',boundary:sample?.boundary||'',notes:[],advanced:false});active=0;advisor=false;const ok=persist();showRoute();if(!ok)statusLine.textContent='浏览器存储不可用，本次路线仅在当前页面保留。'};}
+ document.querySelector('#editor').onsubmit=event=>{event.preventDefault();const fields=['question','material','step'].map(id=>document.getElementById(id));for(const f of fields){if(!f.value.trim()){f.value='';f.reportValidity();return}}const [title,data,next]=fields.map(f=>f.value.trim());routes.unshift({title,data,next,ids:e&&!selectedPersonal()?[Number(e.value)]:[],sources:selectedPersonal()?[selectedPersonal()]:citations,question:sample?.question||'',method:sample?.method||'',feasibility:sample?.feasibility||'',boundary:sample?.boundary||'',notes:[],advanced:false});active=0;advisor=false;const ok=persist();showRoute();if(!ok)statusLine.textContent='浏览器存储不可用，本次路线仅在当前页面保留。'};}
 function researchDate(){
   const parts=new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
   return ['year','month','day'].map(type=>parts.find(p=>p.type===type).value).join('-');
@@ -1784,7 +1923,7 @@ function latestResearchStep(route){
 }
 let researchEvents=new AbortController();
 
-function showRoute(){researchEvents.abort();researchEvents=new AbortController();const r=routes[active];begin(r.advanced?'研究执行':'已保存路线');view.innerHTML='<span class="tag">'+(r.advanced?'研究执行':'选题草稿')+'</span><h1>'+esc(r.title)+'</h1><section class="panel"><h2 id="resume-label">'+(r.advanced?(r.research?.review?.next?'复盘确认的下一步':latestResearchStep(r)?'上次留下的下一步':'当前研究任务'):'下一步验证')+'</h2><p id="resume-step" class="note">'+esc(r.advanced?(latestResearchStep(r)||r.next):r.next)+'</p><h3 style="margin-top:15px">手头数据</h3><p class="note">'+esc(r.data)+'</p>' +(r.question?'<p>研究问题 · '+esc(r.question)+'</p>':'')+(r.method?'<p>方法 · '+esc(r.method)+'</p>':'')+(r.boundary?'<p>适用边界 · '+esc(r.boundary)+'</p>':'')+r.ids.map(source).join('')+(r.sources||[]).map(MEMLibrary.citation).join('')+(!r.advanced?'<div class="actions"><button class="btn primary" data-act="advance">继续研究 →</button></div>':'')+'</section>'+
+function showRoute(){researchEvents.abort();researchEvents=new AbortController();const r=routes[active];begin(r.advanced?'研究执行':'已保存路线');view.innerHTML='<span class="tag">'+(r.advanced?'研究执行':'选题草稿')+'</span><h1>'+esc(r.title)+'</h1><section class="panel"><h2 id="resume-label">'+(r.advanced?(r.research?.review?.next?'复盘确认的下一步':latestResearchStep(r)?'上次留下的下一步':'当前研究任务'):'下一步验证')+'</h2><p id="resume-step" class="note">'+esc(r.advanced?(latestResearchStep(r)||r.next):r.next)+'</p><h3 style="margin-top:15px">手头数据</h3><p class="note">'+esc(r.data)+'</p>' +(r.question?'<p>研究问题 · '+esc(r.question)+'</p>':'')+(r.method?'<p>方法 · '+esc(r.method)+'</p>':'')+(r.feasibility?'<p>手头数据的可行性 · '+esc(r.feasibility)+'</p>':'')+(r.boundary?'<p>适用边界 · '+esc(r.boundary)+'</p>':'')+r.ids.map(source).join('')+(r.sources||[]).map(MEMLibrary.citation).join('')+(!r.advanced?'<div class="actions"><button class="btn primary" data-act="advance">继续研究 →</button></div>':'')+'</section>'+
  (r.advanced?researchWorkspace(r):'')+
  '<section class="panel tint"><span class="tag">可选建议</span><h2>和导师讨论</h2><p>如果对数据能回答的问题还有疑问，可以准备提纲，或直接按验证步骤推进。</p><div class="actions"><button class="btn" data-act="outline">'+(advisor?'收起沟通提纲':'准备沟通提纲')+'</button></div>'+
  (advisor?'<div><h3 style="margin-top:18px">本次讨论提纲</h3><ol><li>拟研究的问题：'+esc(r.title)+'</li><li>现有材料：'+esc(r.data)+'。可以支撑哪些判断？</li><li>拟先尝试：'+esc(r.next)+' 是否需要收窄范围？</li></ol><form id="feedback"><label for="opinion">讨论后记录实际意见</label><textarea id="opinion" maxlength="1500" required></textarea><button class="btn" type="submit">保存沟通记录</button></form></div>':'')+
@@ -1967,7 +2106,21 @@ document.querySelector('#paper-form').onsubmit=async event=>{
   turn.scrollIntoView({block:'nearest'});
 };
 
-paperAccount.ready.then(()=>{loadRoutesForAccount();menu();});
+paperAccount.ready.then(async()=>{
+  loadRoutesForAccount();
+  if(paperAccount.user){
+    try{
+      const data=await paperAccount.send('study');
+      studyRevision=data.revision;
+      if(studyRevision>0){
+        const local=localStorage.getItem(key);
+        if(local && local!==JSON.stringify(data.routes))localStorage.setItem(key+'-recovery',local);
+        routes=data.routes;
+      }else if(routes.length)persist();
+    }catch{studyStatus('无法读取账号学习档案，当前显示此设备保存的草稿。');}
+  }
+  menu();
+});
 setPaperVisible(paperSettings.visible);
 </script><dialog id="paper-backup-dialog" class="panel" style="margin:auto;max-width:min(440px,92vw)"><h2>备份与恢复</h2><p>导出文献、笔记和路线。恢复适用于尚未保存资料的工作台。</p><button type="button" class="btn" data-export>导出 JSON 备份</button><label>恢复 JSON 备份<input type="file" accept=".json,application/json"></label><p role="status"></p><form method="dialog"><button class="btn">关闭</button></form></dialog><script>// Run in the original preview's browser origin. Only saved data is exported.
 (() => {
@@ -2112,7 +2265,7 @@ const paperAI=(()=>{
   const topicTest=dialog.querySelector('[data-ai-topic-test]');
   const saveApi=dialog.querySelector('[data-save-api]');
   const saved=()=>paperAccount.user?.has_key&&paperAccount.user.base_url===base;
-  const ready=()=>Boolean((key||saved())&&model.value&&endpoint.value.trim()===base&&!input.value);
+  const ready=()=>Boolean(paperAccount.user&&(key||saved())&&model.value&&endpoint.value.trim()===base&&!input.value);
   let verified='';
   let testing=false;
   function sync(){
@@ -2164,7 +2317,8 @@ const paperAI=(()=>{
     ]
   },'正在使用虚构材料测试选题生成…','样例测试通过，模型返回的选题格式和引用编号已通过校验。');
   async function request(action,data,credential=key,baseUrl=base){
-    if(!['http:','https:'].includes(location.protocol))throw new Error('请通过 Paper 工作台服务打开页面。');
+    await paperAccount.ready;
+    if(!paperAccount.user)throw new Error('请先登录 Paper，再配置 API Key 或使用 AI。');
     const response=await fetch(new URL('api/ai/'+action,location.href),{method:'POST',headers:{
       ...(credential?{'X-Paper-API-Key':credential}:{}),'Content-Type':'application/json'
     },body:JSON.stringify({...data,base_url:baseUrl,model:model.value}),signal:AbortSignal.timeout(action==='topics'?115000:40000)});
@@ -2172,7 +2326,12 @@ const paperAI=(()=>{
     if(!response.ok||!result)throw Error(result?.error||'无法连接 Paper 的 AI 接口，请检查工作台服务是否正常。');
     return result;
   }
-  function open(){
+  async function open(){
+    await paperAccount.ready;
+    if(!paperAccount.user){
+      await paperAccount.open();
+      return;
+    }
     sync();
     dialog.showModal();
   }
@@ -2188,6 +2347,7 @@ const paperAI=(()=>{
   };
   form.onsubmit=async event=>{
     event.preventDefault();
+    if(!paperAccount.user){open();return;}
     const candidate=input.value.trim()||(endpoint.value.trim()===base?key:'');
     let candidateBase=endpoint.value.trim().replace(/\/+$/,'');
     if(candidateBase==='https://llmapi.paratera.com')candidateBase+='/v1';
@@ -2223,5 +2383,71 @@ const paperAI=(()=>{
   });
   return {configured:ready,open,request};
 })();
+</script>
+<dialog id="study-dialog" class="panel" style="margin:auto;width:min(580px,92vw)">
+<h2>学习档案</h2><p data-study-summary></p>
+<label>上传过程文档（每份最多 10 MB）<input type="file" data-study-file></label>
+<p role="status"></p><ul data-study-list></ul>
+<form method="dialog"><button class="btn">关闭</button></form>
+</dialog>
+<script>
+{
+  const dialog=document.querySelector('#study-dialog');
+  const status=dialog.querySelector('[role=status]');
+  const input=dialog.querySelector('[data-study-file]');
+  async function refreshStudy(){
+    const data=await paperAccount.send('study');
+    dialog.querySelector('[data-study-summary]').textContent='已同步 '+data.routes.length+' 条选题路线及其阶段记录';
+    const list=dialog.querySelector('[data-study-list]');
+    list.replaceChildren();
+    for(const doc of data.documents){
+      const row=document.createElement('li'), button=document.createElement('button');
+      button.type='button';button.className='btn';button.textContent='下载 '+doc.name;
+      button.onclick=async()=>{
+        try{
+          const file=await paperAccount.send('study/documents/'+doc.id);
+          const bytes=Uint8Array.from(atob(file.data),value=>value.charCodeAt(0));
+          const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+          const link=document.createElement('a');link.href=url;link.download=file.name;link.click();
+          setTimeout(()=>URL.revokeObjectURL(url),1000);
+        }catch(error){status.textContent=error.message;}
+      };
+      const remove=document.createElement('button');
+      remove.type='button';remove.className='btn';remove.style.marginLeft='8px';remove.textContent='删除';
+      remove.onclick=async()=>{
+        remove.disabled=true;
+        try{
+          const res=await fetch(new URL('api/study/documents/'+doc.id,location.href),{method:'DELETE',credentials:'same-origin'});
+          const out=await res.json().catch(()=>null);
+          if(!res.ok||!out)throw Error(out?.error||'删除失败。');
+          await refreshStudy();status.textContent='已删除 '+doc.name+'。';
+        }catch(error){status.textContent=error.message;remove.disabled=false;}
+      };
+      row.append(button,remove);list.append(row);
+    }
+  }
+  document.querySelector('#paper-study').onclick=async()=>{
+    await paperAccount.ready;
+    if(!paperAccount.user){await paperAccount.open();return;}
+    dialog.showModal();status.textContent='正在加载…';
+    try{await studyQueue;await refreshStudy();status.textContent='';}
+    catch(error){status.textContent=error.message;}
+  };
+  input.onchange=async()=>{
+    const file=input.files[0];
+    if(!file)return;
+    input.disabled=true;status.textContent='正在上传…';
+    try{
+      if(!file.size||file.size>10*1024*1024)throw Error('请选择非空且不超过 10 MB 的文件。');
+      const data=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+        reader.onerror=()=>reject(Error('无法读取文件。'));reader.readAsDataURL(file);
+      });
+      await paperAccount.send('study/documents',{name:file.name,data});
+      await refreshStudy();status.textContent='过程文档已保存到账号。';
+    }catch(error){status.textContent=error.message;}
+    finally{input.value='';input.disabled=false;}
+  };
+}
 </script>
 </body></html>

@@ -93,20 +93,36 @@ def topic_messages(data):
         "primary与backup都是对象或null；对象字段 title、question、method、data、boundary、next、evidence_ids。"
         "每条判断必须引用1至数条已提供的证据ID。只有证据充分时提出主选题；备选须不同且有依据，无则null。"
         "初步步骤须能用现有资料开始，额外数据明确待补。只有笔记时应说明原文未核对。"
-        "coverage与gaps各至少一条，优先各写一至三条，所有字段简明。"
+        "coverage至少一条，优先写一至三条，所有字段简明。"
+
+    )
+    if reviewed:
+        prompt += (
+            '同一 paper_id 的多段证据属于同一篇论文；kind 是检索提示，以原文为准。'
+            '先比较对象、样本、指标、数据、方法和结论。同一指标且研究条件可比时，才把相反结论描述为冲突。'
+            'comparison 是数组，含 comparability（可比较、部分可比、信息不足）、statement 和 evidence_ids。'
+            '至少两篇时至少给一条对照，每条引用不同论文；只有一篇时返回空数组。'
+            '再判断 outcome（可提出候选选题、需补证、本轮未发现足够依据）并写 outcome_reason。'
+            '可提出候选选题时提供 primary；其 data 说明选题所需数据，feasibility 单独说明用户手头数据'
+            '能完成哪一步、还缺哪些数据。未提供数据条件时明确未知。backup 如存在也须包含 feasibility。'
+            '其余两种结论的 primary 和 backup 均为 null。gaps 可以为空；需补证时至少给一条，'
+            '说明要补的指标、样本或方法及可用的检索词。只根据笔记时应注明未核对原文。'
+            '多段证据模式完整示例（实际编号以输入为准）：'
+            '{"outcome":"需补证","outcome_reason":"两个指标无法直接比较",'
+            '"coverage":[{"statement":"已有材料分别研究岗位与工资","evidence_ids":["E1","E2"]}],'
+            '"comparison":[{"comparability":"部分可比","statement":"对象相近，指标不同","evidence_ids":["E1","E2"]}],'
+            '"gaps":[{"angle":"同样本联合测量","reason":"补充指标口径","literature_type":"实证论文",'
+            '"keywords_zh":"岗位 工资 联合测量","keywords_en":"occupation wage joint measurement","evidence_ids":["E1","E2"]}],'
+            '"primary":null,"backup":null}。'
+        )
+    else:
+        prompt += (
+            "gaps 至少一条。"
         '格式示例（将 E1 替换为实际支持该判断的证据编号）：'
         '{"coverage":[{"statement":"已覆盖的主题","evidence_ids":["E1"]}],'
         '"gaps":[{"angle":"需要补读的角度","reason":"证据边界","literature_type":"论文类型",'
         '"keywords_zh":"中文检索词","keywords_en":"English keywords","evidence_ids":["E1"]}],'
         '"primary":null,"backup":null}。'
-    )
-    if reviewed:
-        prompt += (
-            '同一 paper_id 的多段证据属于同一篇论文；kind 是检索提示，发现误判应以原文为准。'
-            '逐一比较研究对象、数据、指标、方法与结论；区分指标差异和同一指标上的冲突。'
-            'comparison 为数组，每项含 statement 和 evidence_ids。至少两篇时至少写一条对照，'
-            '每条对照须引用不同论文；不足以比较时具体说明缺哪项信息。只有一篇时使用空数组。'
-            '补读方向须写明要补的指标、样本或方法以及可直接用的检索词。缺少支持时 primary 和 backup 均为 null。'
         )
     user_input = dict(mode=mode, question=question, data_conditions=conditions, evidence=normalized)
     return [{"role": "system", "content": prompt},
@@ -141,9 +157,11 @@ def validate_topics(answer, allowed, paper_by_evidence=None):
     gaps = result.get("gaps")
     if not isinstance(coverage, list) or not 1 <= len(coverage) <= 8:
         raise ValueError
-    if not isinstance(gaps, list) or not 1 <= len(gaps) <= 5:
+    if not isinstance(gaps, list) or not (0 if paper_by_evidence is not None else 1) <= len(gaps) <= 5:
         raise ValueError
     fields = ("title", "question", "method", "data", "boundary", "next")
+    if paper_by_evidence is not None:
+        fields += ("feasibility",)
     primary = item(result["primary"], fields) if result["primary"] is not None else None
     backup = item(result["backup"], fields) if result["backup"] is not None else None
     if backup and (not primary or primary["title"] == backup["title"]):
@@ -158,7 +176,17 @@ def validate_topics(answer, allowed, paper_by_evidence=None):
         minimum = 1 if len(set(paper_by_evidence.values())) > 1 else 0
         if not isinstance(comparison, list) or not minimum <= len(comparison) <= 6:
             raise ValueError("缺少跨论文对照")
-        rows = [item(value, ("statement",)) for value in comparison]
+        rows = [item(value, ("statement", "comparability")) for value in comparison]
+        if any(row["comparability"] not in {"可比较", "部分可比", "信息不足"} for row in rows):
+            raise ValueError("跨论文对照缺少有效的可比性判断")
+        outcome = result.get("outcome")
+        reason = result.get("outcome_reason")
+        if (outcome not in ("可提出候选选题", "需补证", "本轮未发现足够依据")
+                or not isinstance(reason, str) or not 0 < len(reason.strip()) <= 800):
+            raise ValueError("缺少有效的分析结论")
+        if (outcome == "可提出候选选题") != bool(primary) or (outcome == "需补证" and not gaps):
+            raise ValueError("分析结论与选题或补读方向不一致")
+        output.update(outcome=outcome, outcome_reason=reason.strip())
         if any(len({paper_by_evidence[ref] for ref in row["evidence_ids"]}) < 2 for row in rows):
             raise ValueError("跨论文对照需引用不同论文")
         output["comparison"] = rows
@@ -196,7 +224,7 @@ class Handler(SimpleHTTPRequestHandler):
         "/api/user/api-config": "/api/account/key",
     }
     AI_ROUTES = {"/api/ai/check", "/api/ai/read", "/api/ai/gaps", "/api/ai/topics"}
-    LIBRARY_ROUTES = {"/api/library/upload", "/api/library/paper", "/api/library/profile"}
+    LIBRARY_ROUTES = {"/api/library/upload", "/api/library/paper", "/api/library/profile", "/api/study/routes", "/api/study/documents"}
     STATIC = {"/", "/index.html", "/prototype/", "/prototype/index.html",
               "/samples/fictional-english-study.pdf"}
 
@@ -252,7 +280,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_DELETE(self):
         self.normalize_path()
-        if self.path != "/api/user/api-config":
+        if self.path != "/api/user/api-config" and not self.path.startswith("/api/study/documents/"):
             self.reply(404, {"error": "未知接口。"})
             return
         if not self.request_origin():
@@ -261,6 +289,21 @@ class Handler(SimpleHTTPRequestHandler):
         user = storage.user_for(self)
         if not user:
             self.reply(401, {"error": "请先登录。"})
+            return
+        if self.path.startswith("/api/study/documents/"):
+            doc_id = self.path.rsplit("/", 1)[-1]
+            if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
+                self.reply(400, {"error": "无效的过程文档编号。"})
+                return
+            with storage.database() as db:
+                deleted = db.execute(
+                    "DELETE FROM study_documents WHERE user_id=? AND id=?",
+                    (user["id"], doc_id),
+                ).rowcount
+            if not deleted:
+                self.reply(404, {"error": "找不到过程文档。"})
+                return
+            self.reply(200, {"ok": True})
             return
         with storage.database() as db:
             db.execute("UPDATE users SET api_key=NULL, base_url=NULL, model=NULL WHERE id=?", (user["id"],))
@@ -309,6 +352,10 @@ class Handler(SimpleHTTPRequestHandler):
             except sqlite3.Error:
                 self.reply(503, {"error": "暂时无法写入本机数据库，请重试。"})
             return
+        user = storage.user_for(self)
+        if not user:
+            self.reply(401, {"error": "请先登录 Paper，再配置 API Key 或使用 AI。"})
+            return
         key = self.headers.get("X-Paper-API-Key")
         authorization = self.headers.get("Authorization", "")
         if not key and authorization.startswith("Bearer "):
@@ -319,9 +366,8 @@ class Handler(SimpleHTTPRequestHandler):
                 auth = "Bearer " + key
                 base = api_base(data["base_url"].strip())
             else:
-                user = storage.user_for(self)
-                if not user or not user["api_key"]:
-                    self.reply(400, {"error": "请输入 API Key，或登录后使用已保存的配置。"})
+                if not user["api_key"]:
+                    self.reply(400, {"error": "请在 AI 设置中填写 API Key 或保存个人配置。"})
                     return
                 base = api_base(user["base_url"])
                 auth = "Bearer " + storage.cipher().decrypt(user["api_key"]).decode()
