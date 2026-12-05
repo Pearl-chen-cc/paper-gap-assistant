@@ -343,7 +343,7 @@ main:has(#view[data-screen="home"]) .crumb{display:none}
 .reader-tools textarea{min-height:70px}
 @media(max-width:720px){.reader-columns{display:block;overflow:auto}.reader-original,.reader-tools{overflow:visible}.reader-original .reading-text{max-height:46dvh;flex:none}.reader-tools{border-left:0;border-top:1px solid var(--line)}}
 </style><style>.reader-pagination{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.reader-pagination .btn:disabled{opacity:.46;cursor:default}.reader-mark-highlight{background:#f3d58d}.reader-mark-underline{text-decoration:underline 2px #a2603c;text-underline-offset:.16em}</style></head>
-<body><header><div class="bar"><span class="brand"><i class="paper-mark" aria-hidden="true"></i><b>Paper</b><span class="brand-detail">论文工作台</span></span><div class="actions" style="margin:0"><button class="btn" type="button" id="paper-account">注册 / 登录</button><button class="btn" type="button" id="paper-ai-settings">AI 设置</button><button id="paper-study" type="button" class="btn">学习档案</button><button class="btn" type="button" id="paper-backup">备份与恢复</button></div></div></header>
+<body><header><div class="bar"><span class="brand"><i class="paper-mark" aria-hidden="true"></i><b>Paper</b><span class="brand-detail">论文工作台</span></span><div class="actions" style="margin:0"><button class="btn primary" type="button" id="paper-demo-login" hidden>一键演示登录</button><button class="btn" type="button" id="paper-account">注册 / 登录</button><button class="btn" type="button" id="paper-ai-settings">AI 设置</button><button id="paper-study" type="button" class="btn">学习档案</button><button class="btn" type="button" id="paper-backup">备份与恢复</button></div></div></header>
 <main><p id="study-sync-status" class="meta" role="status"></p><div class="crumb"><span id="place">工作台 / 设想与选题</span><button id="home" hidden>返回选题首页</button></div><div id="view"></div><p id="status" role="status" class="notice"></p></main>
 <div id="paper-dock"><div id="paper-nudge" hidden><p id="paper-nudge-text" role="status"></p><div class="actions"><button type="button" id="paper-open-nudge" class="btn">打开 Paper</button><button type="button" id="paper-dismiss-nudge" class="btn">稍后</button></div></div><section id="paper-panel" aria-label="Paper 论文助手" hidden><h2>Paper</h2><p id="paper-guide"></p><button type="button" id="paper-review-link" class="btn" hidden>打开研究复盘</button><p class="meta">本地文献检索 · 关键词匹配</p><div id="paper-messages" aria-live="polite"></div><form id="paper-form"><label for="paper-question">问问 Paper</label><input id="paper-question" maxlength="300" required placeholder="例如：哪些论文提到岗位技能？"><button class="btn primary">查找文献</button></form></section><button type="button" id="paper-toggle" class="btn" aria-controls="paper-panel" aria-expanded="false"><span class="paper-character" aria-hidden="true"><i class="paper-peek"></i><i class="paper-ledge"></i></span><span class="paper-caption">Paper</span></button></div>
 <div id="quick-nav"><nav id="quick-panel" aria-label="快速导航" hidden></nav><button type="button" id="quick-toggle" class="btn primary" aria-controls="quick-panel" aria-expanded="false">快速导航</button></div>
@@ -636,6 +636,7 @@ window.MEMMatching = (() => {
 <label>邮箱<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
 <label>密码<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
 <div class="actions"><button class="btn primary" value="login">登录</button><button class="btn" value="register">注册</button>
+<button type="button" class="btn" data-demo-login>一键体验演示账号（含预置论文）</button>
 <button type="button" class="btn" data-logout hidden>退出登录</button><button type="button" class="btn" data-account-close>关闭</button></div>
 </form><p role="status"></p></dialog>
 <script>
@@ -653,19 +654,31 @@ window.paperAccount={
 };
 paperAccount.ready=(async()=>{
   if(!['http:','https:'].includes(location.protocol))return;
-  try{paperAccount.user=(await paperAccount.send('auth/me')).user;}
-  catch{paperAccount.offline=true;}
+  try{
+    const info=await paperAccount.send('auth/me');
+    paperAccount.user=info.user;
+    paperAccount.aiFallback=info.ai_fallback||'builtin';
+  }catch{paperAccount.offline=true;}
   document.querySelector('#paper-account').textContent=paperAccount.user?'账号':'注册 / 登录';
+  document.querySelector('#paper-demo-login').hidden=Boolean(paperAccount.user);
 })();
+async function runDemoLogin(button,targetStatus){
+  if(button)button.disabled=true;
+  if(targetStatus)targetStatus.textContent='正在进入演示账号并载入预置样例论文…';
+  try{await paperAccount.send('auth/demo',{});location.reload();}
+  catch(error){if(targetStatus)targetStatus.textContent=error.message;if(button)button.disabled=false;}
+}
+document.querySelector('#paper-demo-login').onclick=e=>runDemoLogin(e.currentTarget,null);
 const accountDialog=document.querySelector('#account-dialog');
 const accountForm=document.querySelector('#account-form');
 const accountStatus=accountDialog.querySelector('[role=status]');
+accountForm.querySelector('[data-demo-login]').onclick=e=>runDemoLogin(e.currentTarget,accountStatus);
 paperAccount.open=async()=>{
   await paperAccount.ready;
   const user=paperAccount.user;
-  for(const element of accountForm.querySelectorAll('label,button[value]'))element.hidden=Boolean(user);
+  for(const element of accountForm.querySelectorAll('label,button[value],[data-demo-login]'))element.hidden=Boolean(user);
   accountForm.querySelector('[data-logout]').hidden=!user;
-  accountStatus.textContent=user?'已登录 · '+user.email:'请登录或注册 Paper 账号后配置 API Key 和使用 AI。';
+  accountStatus.textContent=user?'已登录 · '+user.email:'未登录访客也可直接导入 PDF 并免 Key 体验；或点「一键体验演示账号」（demo@paper.local / DemoPaper2026!）进入含预置论文的完整账号。';
   accountDialog.showModal();
 };
 document.querySelector('#paper-account').onclick=paperAccount.open;
@@ -771,7 +784,7 @@ window.MEMLibrary = (() => {
     const message = document.querySelector('#importReport');
     if (!message) return;
     message.textContent = [progress, report, storageMessage].filter(Boolean).join('\n');
-    document.querySelector('#pdfFiles').disabled = busy || !paperAccount.user;
+    document.querySelector('#pdfFiles').disabled = busy;
     document.querySelector('#libraryCount').textContent = records.size + ' 篇文献 · ' +
       [...records.values()].filter(p => p.read).length + ' 篇已读';
   }
@@ -787,11 +800,11 @@ window.MEMLibrary = (() => {
       <div class="library-head"><h1>Paper 阅读工具</h1><span id="libraryCount" class="meta"></span></div>
       <div class="lib-top">
         <section class="panel lib-drop" id="dropZone">
-          <h2>导入论文</h2><p class="meta">${paperAccount.user?'文件和页码证据保存到账号，支持 25 MB 以内的 PDF。':'请先登录，再导入 PDF 或补录论文。'}</p>
+          <h2>导入论文</h2><p class="meta">${paperAccount.user?'文件和页码证据保存到账号，支持 25 MB 以内的 PDF。':'访客模式支持直接导入 PDF 到当前浏览器体验（或点击页眉「一键演示登录」载入预置论文并开启跨设备同步）。'}</p>
           <p class="meta">选择或拖入 PDF，支持多篇。正文在本机按页解析。</p>
-          <button class="btn primary" type="button" data-pick-pdf>选择 PDF 文件</button>
+          <div class="actions" style="margin-top:8px"><button class="btn primary" type="button" data-pick-pdf>选择 PDF 文件</button><button class="btn" type="button" data-load-sample>载入随包样例 PDF</button></div>
           <input hidden id="pdfFiles" type="file" accept=".pdf,application/pdf" multiple aria-label="选择 PDF 文件">
-          <details class="lib-note-entry" ${paperAccount.user?'':'hidden'}><summary>用笔记补录已读论文</summary>
+          <details class="lib-note-entry"><summary>用笔记补录已读论文</summary>
             <form id="manualForm"><label for="manualTitle">论文题名</label>
             <input id="manualTitle" maxlength="300" required>
             <label for="manualNote">我的阅读笔记</label><textarea id="manualNote" maxlength="1800" required placeholder="记下研究对象、方法或值得借鉴的发现"></textarea>
@@ -812,13 +825,18 @@ window.MEMLibrary = (() => {
     const picker = document.querySelector('[data-pick-pdf]');
     picker.onclick = async () => {
       if(busy)return;
+      if(!paperAccount.user){
+        input.disabled=false;
+        input.click();
+        return;
+      }
       picker.disabled=true;
       try{
         const {user}=await paperAccount.send('auth/me');
         if(!user){
           paperAccount.user=null;
-          input.disabled=true;
-          await paperAccount.open();
+          input.disabled=false;
+          input.click();
           return;
         }
         if(paperAccount.user?.id!==user.id){
@@ -831,6 +849,21 @@ window.MEMLibrary = (() => {
         report='无法确认登录状态：'+error.message;
         announce();
       }finally{picker.disabled=false;}
+    };
+    const sampleBtn = document.querySelector('[data-load-sample]');
+    sampleBtn.onclick = async () => {
+      if(busy)return;
+      sampleBtn.disabled=true;
+      try{
+        const resp=await fetch(new URL('samples/fictional-english-study.pdf',location.href));
+        if(!resp.ok)throw Error('无法获取样例 PDF。');
+        const blob=await resp.blob();
+        const file=new File([blob],'fictional-english-study.pdf',{type:'application/pdf'});
+        await importFiles([file]);
+      }catch(error){
+        report='载入样例失败：'+error.message;
+        announce();
+      }finally{sampleBtn.disabled=false;}
     };
     input.onchange = () => { const files = [...input.files]; input.value = ''; importFiles(files); };
     const drop = document.querySelector('#dropZone');
@@ -848,7 +881,6 @@ window.MEMLibrary = (() => {
     };
     document.querySelector('#manualForm').onsubmit = async event => {
       event.preventDefault();
-      if(!paperAccount.user){await paperAccount.open();return;}
       const form = event.currentTarget;
       const title = form.querySelector('#manualTitle').value.trim();
       const note = form.querySelector('#manualNote').value.trim();
@@ -879,7 +911,6 @@ window.MEMLibrary = (() => {
   }
   async function importFiles(files) {
     if (!files.length || busy) return;
-    if(!paperAccount.user){await paperAccount.open();return;}
     busy = true; report = ''; let added = 0, duplicates = 0;
     const problems = [];
     try {
@@ -898,17 +929,27 @@ window.MEMLibrary = (() => {
           const parsed = await window.MEMPdf.extract(file, (done,total) => {
             progress = prefix + ' · ' + done + '/' + total + ' 页'; announce();
           });
+          const signedIn = Boolean(paperAccount.user);
+          if (!signedIn && !id) {
+            id = 'pdf-' + parsed.fingerprint + '-' + file.size;
+            if (records.has(id)) { duplicates++; continue; }
+          }
           const paper = { id, title: parsed.title || file.name.replace(/\.pdf$/i,''), filename: file.name,
             pageCount: parsed.pageCount, pages: parsed.pages, read: false, note: '', kind: 'pdf', added: Date.now() };
-          const encoded=await new Promise((resolve,reject)=>{
-            const reader=new FileReader();
-            reader.onload=()=>resolve(String(reader.result).split(',')[1]);
-            reader.onerror=()=>reject(Error('无法读取 PDF 文件。'));
-            reader.readAsDataURL(file);
-          });
-          const result = await paperAccount.send('library/upload',{paper,pdf:encoded},{signal:AbortSignal.timeout(90000)});
-          if (result.duplicate) { duplicates++; continue; }
-          paper.id = result.id;
+          if (signedIn) {
+            const encoded=await new Promise((resolve,reject)=>{
+              const reader=new FileReader();
+              reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+              reader.onerror=()=>reject(Error('无法读取 PDF 文件。'));
+              reader.readAsDataURL(file);
+            });
+            const result = await paperAccount.send('library/upload',{paper,pdf:encoded},{signal:AbortSignal.timeout(90000)});
+            if (result.duplicate) { duplicates++; continue; }
+            paper.id = result.id;
+          } else {
+            await save('papers', paper);
+            await save('profile', file, 'pdf:' + paper.id);
+          }
           records.set(paper.id, paper); revision++; added++;
           if (!paper.pages.some(p => p.text.trim())) problems.push(file.name + '：未提取到正文，可补充文本版或录入阅读笔记。');
         } catch (error) { problems.push(file.name + '：' + (error.message || '解析失败')); }
@@ -1529,7 +1570,7 @@ window.MEMLibrary = (() => {
         const citations=item=>sources(item).map(citation).join('');
         const routesToEdit=[response.primary,response.backup].filter(Boolean);
         result.innerHTML=`<section class="panel"><h2>本轮证据范围</h2><p>${[...new Set(evidence.map(item=>esc(item.title)))].join('、')}</p>
-          <p class="meta">以下为本轮所选材料的覆盖判断，请核对摘录。领域空白需另行检索验证。</p>
+          <p class="meta">以下为本轮所选材料的覆盖判断，请核对摘录。领域空白需另行检索验证。${response.ai_mode==='builtin_fallback'?'（当前为免 Key 内置证据引擎生成，配置个人 API Key 可切换大模型深度推演）':response.ai_mode==='server_default'?'（当前使用服务端预置大模型，可在「AI 设置」切换个人 API Key）':''}</p>
           ${response.coverage.map(item=>'<p>'+esc(item.statement)+'</p>'+citations(item)).join('')}
           <h2>${esc(response.outcome)}</h2><p>${esc(response.outcome_reason)}</p>
           ${response.comparison?.length?`<h2>跨论文对照</h2>${response.comparison.map(item=>'<p><strong>'+esc(item.comparability)+'</strong> · '+esc(item.statement)+'</p>'+citations(item)).join('')}`:''}
@@ -2265,15 +2306,17 @@ const paperAI=(()=>{
   const topicTest=dialog.querySelector('[data-ai-topic-test]');
   const saveApi=dialog.querySelector('[data-save-api]');
   const saved=()=>paperAccount.user?.has_key&&paperAccount.user.base_url===base;
-  const ready=()=>Boolean(paperAccount.user&&(key||saved())&&model.value&&endpoint.value.trim()===base&&!input.value);
+  const ready=()=>Boolean((key||saved())&&model.value&&endpoint.value.trim()===base&&!input.value);
   let verified='';
   let testing=false;
   function sync(){
     test.disabled=topicTest.disabled=!ready()||testing;
     saveApi.hidden=!paperAccount.user;
     saveApi.disabled=!ready()||testing||!paperAccount.user;
-    status.textContent=ready()?(verified===model.value?'配置成功 · '+model.value+' 已通过连接测试。' + (paperAccount.user?'':' 刷新页面后需重新配置。'):'已选 '+model.value+'，可点击「测试连接」验证。'):
-      key&&endpoint.value.trim()===base&&!input.value?'模型列表已获取，请选择模型。':'请填写 Base URL 和 API Key，再获取模型。';
+    status.textContent=ready()?(verified===model.value?'配置成功 · '+model.value+' 已通过连接测试。' + (paperAccount.user?'':' 登录后可保存到账号，否则刷新页面后需重新配置。'):'已选 '+model.value+'，可点击「测试连接」验证。'):
+      key&&endpoint.value.trim()===base&&!input.value?'模型列表已获取，请选择模型。':
+      paperAccount.aiFallback==='llm'?'当前已启用服务端预置大模型，不填 Key 也可直接体验；如需切换个人平台请填写 Base URL 和 API Key。':
+      '当前未填 Key 时已自动启用免 Key 证据规则引擎兜底，可直接体验；填写 Base URL 和 API Key 可切换大模型。';
   }
   saveApi.onclick=async()=>{
     if(!ready()||!paperAccount.user)return;
@@ -2318,20 +2361,16 @@ const paperAI=(()=>{
   },'正在使用虚构材料测试选题生成…','样例测试通过，模型返回的选题格式和引用编号已通过校验。');
   async function request(action,data,credential=key,baseUrl=base){
     await paperAccount.ready;
-    if(!paperAccount.user)throw new Error('请先登录 Paper，再配置 API Key 或使用 AI。');
+    const activeModel=ready()||credential?model.value:'';
     const response=await fetch(new URL('api/ai/'+action,location.href),{method:'POST',headers:{
       ...(credential?{'X-Paper-API-Key':credential}:{}),'Content-Type':'application/json'
-    },body:JSON.stringify({...data,base_url:baseUrl,model:model.value}),signal:AbortSignal.timeout(action==='topics'?115000:40000)});
+    },body:JSON.stringify({...data,base_url:baseUrl||'',model:activeModel}),signal:AbortSignal.timeout(action==='topics'?115000:40000)});
     const result=await response.json().catch(()=>null);
     if(!response.ok||!result)throw Error(result?.error||'无法连接 Paper 的 AI 接口，请检查工作台服务是否正常。');
     return result;
   }
   async function open(){
     await paperAccount.ready;
-    if(!paperAccount.user){
-      await paperAccount.open();
-      return;
-    }
     sync();
     dialog.showModal();
   }
@@ -2347,7 +2386,6 @@ const paperAI=(()=>{
   };
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(!paperAccount.user){open();return;}
     const candidate=input.value.trim()||(endpoint.value.trim()===base?key:'');
     let candidateBase=endpoint.value.trim().replace(/\/+$/,'');
     if(candidateBase==='https://llmapi.paratera.com')candidateBase+='/v1';
@@ -2381,7 +2419,7 @@ const paperAI=(()=>{
       sync();
     }
   });
-  return {configured:ready,open,request};
+  return {configured:()=>Boolean(ready()||paperAccount.aiFallback),open,request};
 })();
 </script>
 <dialog id="study-dialog" class="panel" style="margin:auto;width:min(580px,92vw)">

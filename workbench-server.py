@@ -24,6 +24,10 @@ ADDRESS = PUBLIC_URL.netloc
 ALLOWED_AI_HOSTS = {h.strip().lower() for h in os.environ.get(
     "PAPER_AI_HOSTS","api.openai.com,api.deepseek.com,llmapi.paratera.com"
 ).split(",") if h.strip()}
+DEFAULT_AI_BASE = os.environ.get("PAPER_DEFAULT_BASE_URL", "https://api.deepseek.com/v1").strip()
+DEFAULT_AI_MODEL = os.environ.get("PAPER_DEFAULT_MODEL", "deepseek-chat").strip()
+if urlsplit(DEFAULT_AI_BASE).hostname:
+    ALLOWED_AI_HOSTS.add(urlsplit(DEFAULT_AI_BASE).hostname.lower())
 if (PUBLIC_URL.scheme not in ("http","https") or not PUBLIC_URL.hostname
         or PUBLIC_URL.username is not None or PUBLIC_URL.path or PUBLIC_URL.query or PUBLIC_URL.fragment
         or (PUBLIC_URL.scheme=="http" and (PUBLIC_URL.hostname!="127.0.0.1" or BIND!="127.0.0.1"))):
@@ -193,6 +197,149 @@ def validate_topics(answer, allowed, paper_by_evidence=None):
     return output
 
 
+def builtin_ai_response(endpoint_path, data, allowed=None, paper_by_evidence=None):
+    """Deterministic zero-key evidence-grounded fallback engine."""
+    if endpoint_path.endswith("/read"):
+        question = data["question"].strip()
+        excerpt = data["excerpt"].strip()
+        snippet = excerpt[:260] + ("…" if len(excerpt) > 260 else "")
+        return {
+            "answer": (
+                f"【免 Key 内置伴读】围绕问题「{question}」，所选原文摘录的核心信息为：「{snippet}」。"
+                "以上仅依据当前选中段落，适用边界与外推条件请结合全文样本与方法核对；"
+                "在右上角「AI 设置」配置个人 API Key 后可切换大模型深度解析。"
+            ),
+            "ai_mode": "builtin_fallback",
+        }
+    if endpoint_path.endswith("/gaps"):
+        question = data["question"].strip()
+        excerpt = data["excerpt"].strip()
+        snippet = excerpt[:180] + ("…" if len(excerpt) > 180 else "")
+        answer = (
+            f"【免 Key 内置缺口提示 · 仅基于当前所选材料】\n"
+            f"1. 当前已读样本聚焦：{snippet}\n"
+            f"2. 补读方向一（长期指标与对照验证）：当前材料多反映局部或短期表现，建议围绕「{question}」补充包含对照组或跨期追踪的实证论文。"
+            f"中文检索词：{question} 实证 面板 对照；英文检索词：empirical panel control group {question[:40]}\n"
+            f"3. 补读方向二（测量口径与外部效度）：核对不同研究对象与指标定义差异，区分“所选材料覆盖不足”与“领域空白”。"
+            f"中文检索词：{question} 指标口径 适用边界；英文检索词：measurement validity boundary conditions"
+        )
+        return {"answer": answer, "ai_mode": "builtin_fallback"}
+
+    # /api/ai/topics
+    question = data["question"].strip()
+    conditions = data.get("data_conditions", "").strip()
+    evidence = data["evidence"]
+    has_pdf_page = any(entry.get("page") is not None for entry in evidence)
+
+    coverage = []
+    for entry in evidence[:3]:
+        loc = f"PDF 第 {entry['page']} 页" if entry.get("page") is not None else "阅读笔记"
+        excerpt = entry["text"].strip()[:120]
+        coverage.append({
+            "statement": f"《{entry['title']}》（{loc}）提供了相关线索：{excerpt}",
+            "evidence_ids": [entry["id"]],
+        })
+
+    all_ids = [entry["id"] for entry in evidence]
+    first_id = all_ids[0]
+    last_id = all_ids[-1]
+    gaps = [
+        {
+            "angle": "补充同口径跨期或对照实证数据",
+            "reason": "当前所选材料覆盖范围有限，需补充更完整的样本对照与指标口径说明，避免将样本内覆盖不足误判为学界空白。",
+            "literature_type": "实证面板研究 / 准自然实验论文",
+            "keywords_zh": f"{question[:24]} 指标口径 面板数据 对照实验",
+            "keywords_en": "empirical panel data control group measurement validity",
+            "evidence_ids": [first_id],
+        },
+        {
+            "angle": "核对不同人群或场景下的适用边界",
+            "reason": "现有摘录主要反映特定样本情境，建议补读不同群体或行业背景下的比较研究。",
+            "literature_type": "系统综述 / 跨场景比较研究",
+            "keywords_zh": f"{question[:24]} 异质性分析 适用边界 综述",
+            "keywords_en": "heterogeneity boundary conditions systematic review",
+            "evidence_ids": [last_id],
+        },
+    ]
+
+    feasibility_text = (
+        f"结合你填写的数据条件「{conditions[:120]}」，可先基于已导入文献摘录完成指标口径核对，再分阶段补充实证数据。"
+        if conditions else
+        "当前未填写额外实证数据条件；可先用已导入文献的摘录完成概念界定、指标拆分与小样本编码验证，实证数据待后续补充。"
+    )
+
+    if not has_pdf_page:
+        primary = None
+        backup = None
+    else:
+        pdf_entries = [entry for entry in evidence if entry.get("page") is not None]
+        p1 = pdf_entries[0]
+        primary_ids = [entry["id"] for entry in pdf_entries[:2]]
+        primary = {
+            "title": f"基于《{p1['title'][:40]}》等材料的「{question[:36]}」指标口径与差异验证",
+            "question": f"在当前已读文献框架下，「{question[:80]}」在不同测量口径或观察单位下呈现出何种差异？",
+            "method": "结构化文献编码 + 指标口径对照分析（先在现有摘录上完成口径对齐，再扩展小样本实证验证）",
+            "data": f"当前可直接基于所选文献 PDF 原文摘录启动；后续需按研究对象补充同口径微观或公开数据集。",
+            "boundary": f"当前判断严格限于本轮选中的 {len(evidence)} 条材料（首条来源：《{p1['title'][:40]}》PDF 第 {p1['page']} 页），不外推为整个领域的结论。",
+            "next": f"第一步：点开证据 {p1['id']}（PDF 第 {p1['page']} 页）核对原文定义与样本范围，并列出 2–3 个可观测指标。",
+            "evidence_ids": primary_ids,
+        }
+        if paper_by_evidence is not None:
+            primary["feasibility"] = feasibility_text
+
+        backup = None
+        if len(pdf_entries) >= 2:
+            p2 = pdf_entries[-1]
+            backup = {
+                "title": f"围绕「{question[:32]}」的方法边界与补充证据核查（参照《{p2['title'][:36]}》）",
+                "question": f"将《{p2['title'][:40]}》的测量方法迁移至「{question[:60]}」时，核心适用边界与待补数据是什么？",
+                "method": "方法复现预检 + 局限性对照清单（对比不同文献的数据来源、测量单位与外推假设）",
+                "data": "以现有 PDF 原文的方法与局限段落为基线，明确需外部采集或补读的对照指标。",
+                "boundary": f"依据《{p2['title'][:40]}》（PDF 第 {p2['page']} 页）等材料生成，需按补读建议检索外部文献核查。",
+                "next": f"第一步：核对证据 {p2['id']}（PDF 第 {p2['page']} 页）的方法与局限说明，并用补读检索词查 3 篇对照文献。",
+                "evidence_ids": [p2["id"]],
+            }
+            if paper_by_evidence is not None:
+                backup["feasibility"] = feasibility_text
+
+    raw_obj = {
+        "coverage": coverage,
+        "gaps": gaps,
+        "primary": primary,
+        "backup": backup,
+    }
+
+    if paper_by_evidence is not None:
+        by_paper = {}
+        for entry in evidence:
+            by_paper.setdefault(entry["paper_id"], []).append(entry)
+        paper_groups = list(by_paper.values())
+        if len(paper_groups) > 1:
+            e_a = paper_groups[0][0]
+            e_b = paper_groups[1][0]
+            comparison = [{
+                "comparability": "部分可比",
+                "statement": (
+                    f"《{e_a['title'][:40]}》与《{e_b['title'][:40]}》关注相关议题，但在观察对象或测量口径上存在差异，"
+                    "建议先对齐研究单位与指标定义后再做直接比较。"
+                ),
+                "evidence_ids": [e_a["id"], e_b["id"]],
+            }]
+        else:
+            comparison = []
+        raw_obj["comparison"] = comparison
+        if not has_pdf_page:
+            raw_obj["outcome"] = "需补证"
+            raw_obj["outcome_reason"] = "当前所选材料均为阅读笔记，缺少可回溯的 PDF 原文页码证据；请补充原文后再提出候选选题（免 Key 内置证据引擎）。"
+        else:
+            raw_obj["outcome"] = "可提出候选选题"
+            raw_obj["outcome_reason"] = "已基于所选文献的真实 PDF 页码摘录提炼可启动选题（当前为免 Key 内置证据引擎生成；配置个人 API Key 后可切换大模型深度推演）。"
+
+    validated = validate_topics(json.dumps(raw_obj, ensure_ascii=False), allowed, paper_by_evidence)
+    validated["ai_mode"] = "builtin_fallback"
+    return validated
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -218,6 +365,7 @@ class Handler(SimpleHTTPRequestHandler):
         return data
 
     API_ROUTES = {
+        "/api/auth/demo": "/api/account/demo",
         "/api/auth/register": "/api/account/register",
         "/api/auth/login": "/api/account/login",
         "/api/auth/logout": "/api/account/logout",
@@ -353,27 +501,39 @@ class Handler(SimpleHTTPRequestHandler):
                 self.reply(503, {"error": "暂时无法写入本机数据库，请重试。"})
             return
         user = storage.user_for(self)
-        if not user:
-            self.reply(401, {"error": "请先登录 Paper，再配置 API Key 或使用 AI。"})
-            return
         key = self.headers.get("X-Paper-API-Key")
         authorization = self.headers.get("Authorization", "")
         if not key and authorization.startswith("Bearer "):
             key = authorization[7:]
+        mode_source = "builtin"
+        auth = None
+        base = None
         try:
             data = self.read_json(128_000 if self.path.endswith("/topics") else 48_000)
             if key:
+                mode_source = "explicit"
                 auth = "Bearer " + key
                 base = api_base(data["base_url"].strip())
-            else:
-                if not user["api_key"]:
-                    self.reply(400, {"error": "请在 AI 设置中填写 API Key 或保存个人配置。"})
-                    return
+            elif user and user["api_key"]:
+                mode_source = "user_saved"
                 base = api_base(user["base_url"])
                 auth = "Bearer " + storage.cipher().decrypt(user["api_key"]).decode()
                 if not data.get("model"):
                     data["model"] = user["model"]
-            if not re.fullmatch(r"Bearer [!-~]{1,512}", auth):
+            elif self.path.endswith("/check"):
+                self.reply(400, {"error": "请填写 API Key 后再获取模型列表。"})
+                return
+            else:
+                default_key = os.environ.get("PAPER_DEFAULT_API_KEY", "").strip()
+                if default_key:
+                    mode_source = "server_default"
+                    auth = "Bearer " + default_key
+                    base = api_base(os.environ.get("PAPER_DEFAULT_BASE_URL", DEFAULT_AI_BASE).strip())
+                    if not data.get("model"):
+                        data["model"] = os.environ.get("PAPER_DEFAULT_MODEL", DEFAULT_AI_MODEL).strip()
+                else:
+                    mode_source = "builtin"
+            if auth is not None and not re.fullmatch(r"Bearer [!-~]{1,512}", auth):
                 raise ValueError
         except InvalidToken:
             self.reply(500, {"error": "无法读取已保存的 API Key，请联系部署者核对数据卷和加密密钥。"})
@@ -390,11 +550,14 @@ class Handler(SimpleHTTPRequestHandler):
                 messages, allowed = topic_messages(data)
                 if data.get("evidence_reviewed") is True:
                     paper_by_evidence = {entry["id"]: entry["paper_id"] for entry in data["evidence"]}
-                model = data["model"].strip()
+                model = (data.get("model") or ("builtin" if mode_source == "builtin" else "")).strip()
                 if not 0 < len(model) <= 250:
                     raise ValueError
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.reply(400, {"error": "请提交有效主题、模型及至少一条证据。"})
+                return
+            if mode_source == "builtin":
+                self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
                 return
             path = "chat/completions"
             options = {"model": model, "messages": messages, "stream": False}
@@ -406,11 +569,14 @@ class Handler(SimpleHTTPRequestHandler):
         elif not self.path.endswith("/check"):
             try:
                 question, excerpt = data["question"].strip(), data["excerpt"].strip()
-                model = data["model"].strip()
+                model = (data.get("model") or ("builtin" if mode_source == "builtin" else "")).strip()
                 if not 0 < len(question) <= 300 or not 0 < len(excerpt) <= 4000 or not 0 < len(model) <= 250:
                     raise ValueError
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.reply(400, {"error": "请提供模型、问题和不超过 4000 字符的原文。"})
+                return
+            if mode_source == "builtin":
+                self.reply(200, builtin_ai_response(self.path, data))
                 return
             path = "chat/completions"
             instructions = (
@@ -437,6 +603,9 @@ class Handler(SimpleHTTPRequestHandler):
             with opener.open(request, timeout=70 if allowed is not None else 35) as response:
                 raw = response.read(4_000_001)
         except HTTPError as error:
+            if mode_source == "server_default":
+                self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                return
             messages = {400: "模型平台拒绝了请求，请核对所选模型是否支持对话接口。",
                         401: "Key 无效或已撤销。", 403: "Key 没有访问权限。",
                         404: "模型或接口路径不存在，请核对 Base URL 和模型。",
@@ -445,6 +614,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(status, {"error": messages.get(error.code, f"模型平台返回 HTTP {error.code}。")})
             return
         except (OSError, HTTPException) as error:
+            if mode_source == "server_default":
+                self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                return
             reason = error.reason if isinstance(error, URLError) else error
             if isinstance(reason, TimeoutError):
                 self.reply(504, {"error": "等待模型平台响应超时，可尝试减少文献或更换模型。"})
@@ -456,6 +628,9 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError
             result = json.loads(raw)
         except ValueError:
+            if mode_source == "server_default":
+                self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                return
             self.reply(502, {"error": "模型平台返回的内容无法读作 JSON，请核对 Base URL 是否为 OpenAI 兼容接口。"})
             return
         try:
@@ -466,14 +641,20 @@ class Handler(SimpleHTTPRequestHandler):
             choice = result["choices"][0]
             answer = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, AttributeError):
+            if mode_source == "server_default":
+                self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                return
             self.reply(502, {"error": "平台响应不符合 OpenAI 兼容格式。"})
             return
         if allowed is not None:
-            if choice.get("finish_reason") == "length":
-                self.reply(502, {"error": "模型输出达到长度上限，请减少本轮文献或换一个模型。"})
-                return
-            if answer is None or (isinstance(answer, str) and not answer.strip()):
-                self.reply(502, {"error": "模型未返回可用的选题内容，请重试或换一个模型。"})
+            if choice.get("finish_reason") == "length" or answer is None or (isinstance(answer, str) and not answer.strip()):
+                if mode_source == "server_default":
+                    self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                    return
+                if choice.get("finish_reason") == "length":
+                    self.reply(502, {"error": "模型输出达到长度上限，请减少本轮文献或换一个模型。"})
+                else:
+                    self.reply(502, {"error": "模型未返回可用的选题内容，请重试或换一个模型。"})
                 return
             try:
                 topics = validate_topics(answer, allowed, paper_by_evidence)
@@ -482,11 +663,25 @@ class Handler(SimpleHTTPRequestHandler):
                 try:
                     topics = self.retry_topic_format(request, options, allowed, issue, paper_by_evidence)
                 except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError):
+                    if mode_source == "server_default":
+                        self.reply(200, builtin_ai_response(self.path, data, allowed, paper_by_evidence))
+                        return
                     self.reply(502, {"error": f"模型首次输出未通过校验（{issue}），自动重试后仍未获得合格结果。"})
                     return
+            if mode_source == "server_default":
+                topics["ai_mode"] = "server_default"
             self.reply(200, topics)
             return
-        self.reply(200 if answer else 502, {"answer": answer} if answer else {"error": "模型未返回正文。"})
+        if not answer:
+            if mode_source == "server_default":
+                self.reply(200, builtin_ai_response(self.path, data))
+                return
+            self.reply(502, {"error": "模型未返回正文。"})
+            return
+        reply_obj = {"answer": answer}
+        if mode_source == "server_default":
+            reply_obj["ai_mode"] = "server_default"
+        self.reply(200, reply_obj)
 
     def retry_topic_format(self, request, options, allowed, issue, paper_by_evidence):
         ids = "、".join(sorted(allowed))

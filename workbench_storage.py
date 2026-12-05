@@ -18,6 +18,127 @@ from cryptography.fernet import Fernet
 
 DATA = Path(os.environ.get("PAPER_DATA_DIR", Path(__file__).resolve().parent / "data"))
 SESSION_SECONDS = 30 * 86400
+DEMO_EMAIL = "demo@paper.local"
+DEMO_PASSWORD = "DemoPaper2026!"
+
+
+def _pdf_escape(text):
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _build_minimal_pdf(pages_lines):
+    """Build a valid minimal multi-page PDF-1.4 document with Helvetica text."""
+    objects = []
+    font_obj_num = 3 + len(pages_lines) * 2
+    kid_refs = " ".join(f"{3 + i * 2} 0 R" for i in range(len(pages_lines)))
+    objects.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{kid_refs}] /Count {len(pages_lines)} >>\nendobj\n")
+    for i, lines in enumerate(pages_lines):
+        page_num = 3 + i * 2
+        stream_num = page_num + 1
+        ops = ["BT /F1 12 Tf 40 740 Td 18 TL"]
+        for j, line in enumerate(lines):
+            prefix = "T* " if j else ""
+            ops.append(f"{prefix}({_pdf_escape(line)}) Tj")
+        ops.append("ET")
+        stream = " ".join(ops).encode("latin1")
+        objects.append(
+            f"{page_num} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 700 792] "
+            f"/Resources << /Font << /F1 {font_obj_num} 0 R >> >> /Contents {stream_num} 0 R >>\nendobj\n"
+        )
+        objects.append(
+            f"{stream_num} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("latin1")
+            + stream
+            + b"\nendstream\nendobj\n"
+        )
+    objects.append(f"{font_obj_num} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    chunks = [b"%PDF-1.4\n"]
+    offsets = [0]
+    for obj in objects:
+        offsets.append(sum(len(c) for c in chunks))
+        chunks.append(obj.encode("latin1") if isinstance(obj, str) else obj)
+    xref_pos = sum(len(c) for c in chunks)
+    xref = [f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("latin1")]
+    for off in offsets[1:]:
+        xref.append(f"{off:010d} 00000 n \n".encode("latin1"))
+    xref.append(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin1"))
+    return b"".join(chunks + xref)
+
+
+def ensure_demo_account():
+    """Idempotently create demo@paper.local and seed two real multi-page sample PDFs."""
+    now = int(time.time())
+    with database() as db:
+        row = db.execute("SELECT id FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
+        if row:
+            uid = row["id"]
+        else:
+            salt = secrets.token_bytes(16)
+            uid = db.execute(
+                "INSERT INTO users(email,salt,password) VALUES(?,?,?)",
+                (DEMO_EMAIL, salt, password_hash(DEMO_PASSWORD, salt)),
+            ).lastrowid
+        count = db.execute("SELECT COUNT(*) FROM papers WHERE user_id=?", (uid,)).fetchone()[0]
+        if count == 0:
+            root = Path(__file__).resolve().parent
+            sample_path = root / "samples" / "fictional-english-study.pdf"
+            if not sample_path.exists():
+                sample_path = root / "release-demo" / "samples" / "fictional-english-study.pdf"
+            pdf1 = sample_path.read_bytes() if sample_path.exists() else _build_minimal_pdf([
+                ["Fictional study: Community room booking. We compare scheduled bookings and",
+                 "actual arrivals across two fictional sites."],
+                ["Methods: The unit is one booking. Attendance is measured as arrivals divided",
+                 "by scheduled bookings. This example contains no real participant data."],
+            ])
+            id1 = hashlib.sha256(pdf1).hexdigest()
+            paper1 = {
+                "id": id1,
+                "title": "Fictional Study: Community Room Booking & Attendance",
+                "filename": "fictional-english-study.pdf",
+                "pageCount": 2,
+                "pages": [
+                    {"page": 1, "text": "Fictional study: Community room booking. We compare scheduled bookings and actual arrivals across two fictional sites."},
+                    {"page": 2, "text": "Methods: The unit is one booking. Attendance is measured as arrivals divided by scheduled bookings. This example contains no real participant data."},
+                ],
+                "read": True,
+                "note": "样例文献 1：区分预约提交量与实际到场率两个统计口径，无真实参与者数据。",
+                "kind": "pdf",
+                "added": now * 1000,
+                "annotations": [
+                    {"page": 2, "text": "Attendance is measured as arrivals divided by scheduled bookings.", "comment": "口径定义清晰，可作为指标拆分对照参考", "dimension": "指标"}
+                ],
+            }
+            pdf2 = _build_minimal_pdf([
+                ["Fictional study: Generative AI and junior developer task completion.",
+                 "Controlled trial of 120 early-career developers measuring ticket resolution time."],
+                ["Results and boundary: Task completion speed rose by 18 percent over four weeks,",
+                 "whereas firm-level hiring headcount and long-term wages were not measured."],
+            ])
+            id2 = hashlib.sha256(pdf2).hexdigest()
+            paper2 = {
+                "id": id2,
+                "title": "Generative AI and Early-Career Developer Tasks (Demo)",
+                "filename": "fictional-ai-employment-demo.pdf",
+                "pageCount": 2,
+                "pages": [
+                    {"page": 1, "text": "Fictional study: Generative AI and junior developer task completion. Controlled trial of 120 early-career developers measuring ticket resolution time."},
+                    {"page": 2, "text": "Results and boundary: Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured."},
+                ],
+                "read": True,
+                "note": "样例文献 2：短期任务完成速度提升 18%，但未追踪企业招聘人数与长期工资变化。",
+                "kind": "pdf",
+                "added": now * 1000 + 1,
+                "annotations": [
+                    {"page": 2, "text": "Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured.", "comment": "任务效率与就业/工资指标存在适用边界差异", "dimension": "适用范围"}
+                ],
+            }
+            db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id1, json.dumps(paper1, ensure_ascii=False), pdf1))
+            db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id2, json.dumps(paper2, ensure_ascii=False), pdf2))
+            db.execute(
+                "INSERT INTO profiles VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+                (uid, "生成式 AI, 早期职业劳动者, 任务效率与就业指标"),
+            )
+    return uid
 
 
 @contextmanager
@@ -143,6 +264,8 @@ def authenticate(handler, data, path):
             except sqlite3.IntegrityError:
                 return 409, {"error": "该邮箱已注册，请登录。"}, None
         else:
+            if email == DEMO_EMAIL:
+                ensure_demo_account()
             user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
             candidate = password_hash(password, user["salt"] if user else salt)
             if not user or not hmac.compare_digest(user["password"], candidate):
@@ -230,7 +353,8 @@ def get(handler):
         return False
     user = user_for(handler)
     if path == "/api/account":
-        handler.reply(200, {"user":metadata(user) if user else None})
+        ai_fallback = "llm" if os.environ.get("PAPER_DEFAULT_API_KEY", "").strip() else "builtin"
+        handler.reply(200, {"user": metadata(user) if user else None, "ai_fallback": ai_fallback})
     elif not user:
         handler.reply(401, {"error":"请先登录。"})
     else:
@@ -263,6 +387,15 @@ def post(handler, path, origin, validate_base):
         handler.client_address[0] in ("127.0.0.1", "::1")
         and handler.headers.get("X-Forwarded-Proto", "").lower() == "https"
     )
+    if path == "/api/account/demo":
+        uid = ensure_demo_account()
+        now = int(time.time())
+        token = secrets.token_urlsafe(32)
+        with database() as db:
+            db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, token_hash(session_token(handler))))
+            db.execute("INSERT INTO sessions VALUES(?,?,?)", (token_hash(token), uid, now + SESSION_SECONDS))
+        handler.reply(200, {"id": uid, "email": DEMO_EMAIL}, session_cookie(token, secure, SESSION_SECONDS))
+        return
     if path in ("/api/account/register","/api/account/login"):
         data = handler.read_json(8192)
         status, result, token = authenticate(handler, data, path)
