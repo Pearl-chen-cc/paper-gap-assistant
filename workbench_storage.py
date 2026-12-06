@@ -78,66 +78,89 @@ def ensure_demo_account():
                 "INSERT INTO users(email,salt,password) VALUES(?,?,?)",
                 (DEMO_EMAIL, salt, password_hash(DEMO_PASSWORD, salt)),
             ).lastrowid
-        count = db.execute("SELECT COUNT(*) FROM papers WHERE user_id=?", (uid,)).fetchone()[0]
-        if count == 0:
-            root = Path(__file__).resolve().parent
-            sample_path = root / "samples" / "fictional-english-study.pdf"
-            if not sample_path.exists():
-                sample_path = root / "release-demo" / "samples" / "fictional-english-study.pdf"
-            pdf1 = sample_path.read_bytes() if sample_path.exists() else _build_minimal_pdf([
-                ["Fictional study: Community room booking. We compare scheduled bookings and",
-                 "actual arrivals across two fictional sites."],
-                ["Methods: The unit is one booking. Attendance is measured as arrivals divided",
-                 "by scheduled bookings. This example contains no real participant data."],
-            ])
-            id1 = hashlib.sha256(pdf1).hexdigest()
-            paper1 = {
-                "id": id1,
-                "title": "Fictional Study: Community Room Booking & Attendance",
-                "filename": "fictional-english-study.pdf",
-                "pageCount": 2,
-                "pages": [
-                    {"page": 1, "text": "Fictional study: Community room booking. We compare scheduled bookings and actual arrivals across two fictional sites."},
-                    {"page": 2, "text": "Methods: The unit is one booking. Attendance is measured as arrivals divided by scheduled bookings. This example contains no real participant data."},
-                ],
-                "read": True,
-                "note": "样例文献 1：区分预约提交量与实际到场率两个统计口径，无真实参与者数据。",
-                "kind": "pdf",
-                "added": now * 1000,
-                "annotations": [
-                    {"page": 2, "text": "Attendance is measured as arrivals divided by scheduled bookings.", "comment": "口径定义清晰，可作为指标拆分对照参考", "dimension": "指标"}
-                ],
-            }
-            pdf2 = _build_minimal_pdf([
-                ["Fictional study: Generative AI and junior developer task completion.",
-                 "Controlled trial of 120 early-career developers measuring ticket resolution time."],
-                ["Results and boundary: Task completion speed rose by 18 percent over four weeks,",
-                 "whereas firm-level hiring headcount and long-term wages were not measured."],
-            ])
-            id2 = hashlib.sha256(pdf2).hexdigest()
-            paper2 = {
-                "id": id2,
-                "title": "Generative AI and Early-Career Developer Tasks (Demo)",
-                "filename": "fictional-ai-employment-demo.pdf",
-                "pageCount": 2,
-                "pages": [
-                    {"page": 1, "text": "Fictional study: Generative AI and junior developer task completion. Controlled trial of 120 early-career developers measuring ticket resolution time."},
-                    {"page": 2, "text": "Results and boundary: Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured."},
-                ],
-                "read": True,
-                "note": "样例文献 2：短期任务完成速度提升 18%，但未追踪企业招聘人数与长期工资变化。",
-                "kind": "pdf",
-                "added": now * 1000 + 1,
-                "annotations": [
-                    {"page": 2, "text": "Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured.", "comment": "任务效率与就业/工资指标存在适用边界差异", "dimension": "适用范围"}
-                ],
-            }
-            db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id1, json.dumps(paper1, ensure_ascii=False), pdf1))
-            db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id2, json.dumps(paper2, ensure_ascii=False), pdf2))
-            db.execute(
-                "INSERT INTO profiles VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
-                (uid, "生成式 AI, 早期职业劳动者, 任务效率与就业指标"),
-            )
+        root = Path(__file__).resolve().parent
+        sample_path = root / "samples" / "fictional-english-study.pdf"
+        if not sample_path.exists():
+            sample_path = root / "release-demo" / "samples" / "fictional-english-study.pdf"
+        pdf1 = sample_path.read_bytes() if sample_path.exists() else _build_minimal_pdf([
+            ["Fictional study: Community room booking. We compare scheduled bookings and",
+             "actual arrivals across two fictional sites."],
+            ["Methods: The unit is one booking. Attendance is measured as arrivals divided",
+             "by scheduled bookings. This example contains no real participant data."],
+        ])
+        id1 = hashlib.sha256(pdf1).hexdigest()
+        paper1 = {
+            "id": id1,
+            "title": "Fictional Study: Community Room Booking & Attendance",
+            "filename": "fictional-english-study.pdf",
+            "pageCount": 2,
+            "pages": [
+                {"page": 1, "text": "Fictional study: Community room booking. We compare scheduled bookings and actual arrivals across two fictional sites."},
+                {"page": 2, "text": "Methods: The unit is one booking. Attendance is measured as arrivals divided by scheduled bookings. This example contains no real participant data."},
+            ],
+            "read": True,
+            "note": "样例文献 1：区分预约提交量与实际到场率两个统计口径，无真实参与者数据。",
+            "kind": "pdf",
+            "added": now * 1000,
+            "annotations": [
+                {"page": 2, "text": "Attendance is measured as arrivals divided by scheduled bookings.", "comment": "口径定义清晰，可作为指标拆分对照参考", "dimension": "指标"}
+            ],
+        }
+        pdf2 = _build_minimal_pdf([
+            ["Fictional study: Generative AI and junior developer task completion.",
+             "Controlled trial of 120 early-career developers measuring ticket resolution time."],
+            ["Results and boundary: Task completion speed rose by 18 percent over four weeks,",
+             "whereas firm-level hiring headcount and long-term wages were not measured."],
+        ])
+        id2 = hashlib.sha256(pdf2).hexdigest()
+        paper2 = {
+            "id": id2,
+            "title": "Generative AI and Early-Career Developer Tasks (Demo)",
+            "filename": "fictional-ai-employment-demo.pdf",
+            "pageCount": 2,
+            "pages": [
+                {"page": 1, "text": "Fictional study: Generative AI and junior developer task completion. Controlled trial of 120 early-career developers measuring ticket resolution time."},
+                {"page": 2, "text": "Results and boundary: Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured."},
+            ],
+            "read": True,
+            "note": "样例文献 2：短期任务完成速度提升 18%，但未追踪企业招聘人数与长期工资变化。",
+            "kind": "pdf",
+            "added": now * 1000 + 1,
+            "annotations": [
+                {"page": 2, "text": "Task completion speed rose by 18 percent over four weeks, whereas firm-level hiring headcount and long-term wages were not measured.", "comment": "任务效率与就业/工资指标存在适用边界差异", "dimension": "适用范围"}
+            ],
+        }
+        pdf3 = _build_minimal_pdf([
+            ["Fictional study: Generative AI exposure and entry-level software job postings.",
+             "Twelve-month panel of 340 firms tracking junior and senior hiring ads."],
+            ["Findings and limits: Entry-level postings declined by 11 percent in high-exposure",
+             "roles while senior roles were stable. Individual task speed and wages were not observed."],
+        ])
+        id3 = hashlib.sha256(pdf3).hexdigest()
+        paper3 = {
+            "id": id3,
+            "title": "Generative AI Exposure and Entry-Level Job Postings (Demo)",
+            "filename": "fictional-ai-hiring-panel-demo.pdf",
+            "pageCount": 2,
+            "pages": [
+                {"page": 1, "text": "Fictional study: Generative AI exposure and entry-level software job postings. Twelve-month panel of 340 firms tracking junior and senior hiring ads."},
+                {"page": 2, "text": "Findings and limits: Entry-level postings declined by 11 percent in high-exposure roles while senior roles were stable. Individual task speed and wages were not observed."},
+            ],
+            "read": True,
+            "note": "样例文献 3：高暴露岗位初级招聘广告下降 11%，资深岗位稳定，但未观测个体任务效率与工资。",
+            "kind": "pdf",
+            "added": now * 1000 + 2,
+            "annotations": [
+                {"page": 2, "text": "Entry-level postings declined by 11 percent in high-exposure roles while senior roles were stable. Individual task speed and wages were not observed.", "comment": "企业招聘端与个体效率端指标尚未在同一样本中联合测量", "dimension": "数据"}
+            ],
+        }
+        db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id1, json.dumps(paper1, ensure_ascii=False), pdf1))
+        db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id2, json.dumps(paper2, ensure_ascii=False), pdf2))
+        db.execute("INSERT OR IGNORE INTO papers VALUES(?,?,?,?)", (uid, id3, json.dumps(paper3, ensure_ascii=False), pdf3))
+        db.execute(
+            "INSERT INTO profiles VALUES(?,?) ON CONFLICT(user_id) DO NOTHING",
+            (uid, "生成式 AI, 早期职业劳动者, 任务效率与初级岗位招聘"),
+        )
     return uid
 
 

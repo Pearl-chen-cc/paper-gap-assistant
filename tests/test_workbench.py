@@ -206,6 +206,8 @@ class TestStaticAssets(unittest.TestCase):
             prototype = REPO_ROOT.parent / "05-原型" / "index.html"
         proto_html = prototype.read_text(encoding="utf-8")
         self.assertIn("results.dataset.stale='true'", proto_html)
+        self.assertIn("selectAllFixtures", proto_html)
+        self.assertIn("data-delete", proto_html)
 
         pdf_bytes = (REPO_ROOT / "samples" / "fictional-english-study.pdf").read_bytes()
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
@@ -533,13 +535,13 @@ class TestAccountPersistence(unittest.TestCase):
                     self.assertEqual(self.request(port, "DELETE", "study/documents/" + doc_id, cookie=relogin_cookie)[0], 200)
                     self.assertEqual(self.request(port, "GET", "study/documents/" + doc_id, cookie=relogin_cookie)[0], 404)
 
-                    # One-click demo account login with 2 pre-seeded real PDFs
+                    # One-click demo account login with 3 pre-seeded real PDFs
                     status, demo_data, demo_header = self.request(port, "POST", "auth/demo", {})
                     self.assertEqual(status, 200)
                     self.assertEqual(demo_data["email"], "demo@paper.local")
                     demo_cookie = demo_header.split(";", 1)[0]
                     demo_lib = self.request(port, "GET", "library", cookie=demo_cookie)[1]
-                    self.assertEqual(len(demo_lib["papers"]), 2)
+                    self.assertEqual(len(demo_lib["papers"]), 3)
                     first_pdf = self.request(port, "GET", "library/pdf/" + demo_lib["papers"][0]["id"], cookie=demo_cookie)[1]
                     self.assertTrue(first_pdf.startswith(b"%PDF-"))
 

@@ -14,7 +14,8 @@
 <div class="grid">
 <section><h2>分析材料</h2><label>选择自备文件<input type="file" id="files" multiple></label>
 <ul id="fileList"><li>尚未选择自备文件</li></ul>
-<fieldset><legend>虚构证据样例</legend><div id="fixtures"></div></fieldset>
+<p id="fileGuide" class="meta"></p>
+<fieldset><legend>虚构证据样例</legend><div class="actions" style="margin:0 0 8px"><button type="button" id="selectAllFixtures">全选样例</button></div><div id="fixtures"></div></fieldset>
 <details><summary>自备文件需要怎样参与分析？</summary><p>正式产品会提取正文并定位页码。试用时请选择虚构证据样例，观察选材变动如何影响结果。</p></details></section>
 <section><h2 id="modeTitle">探索方向</h2><form id="analysis">
 <label><span id="promptLabel">你的研究兴趣</span><textarea name="topic" maxlength="300" required placeholder="例如：生成式 AI 与早期职业劳动者"></textarea></label>
@@ -52,6 +53,10 @@ document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>{
 });
 $('fixtures').innerHTML=fixtures.map(item=>`<label><input type="checkbox" value="${item.id}"> ${item.name}</label>`).join('');
 $('fixtures').onchange=markOld;
+$('selectAllFixtures').onclick=()=>{
+  document.querySelectorAll('#fixtures input[type=checkbox]').forEach(box=>box.checked=true);
+  markOld();
+};
 $('files').onchange=()=>{
   const files=[...$('files').files];
   const seen=new Set();
@@ -62,7 +67,12 @@ $('files').onchange=()=>{
     seen.add(key);
     return row;
   }));
-  if(!files.length)$('fileList').innerHTML='<li>尚未选择自备文件</li>';
+  if(!files.length){
+    $('fileList').innerHTML='<li>尚未选择自备文件</li>';
+    $('fileGuide').textContent='';
+  }else{
+    $('fileGuide').textContent='提示：原型仅展示自备文件名清单，不解析正文；请勾选下方「虚构证据样例」（或点「全选样例」）后点击分析。';
+  }
 };
 function markOld(){
   revision++;
@@ -160,12 +170,42 @@ function renderEditor(route){
       const updated=saved.filter(item=>item.uid!==revised.uid);
       localStorage.setItem(storageKey,JSON.stringify([revised,...updated]));
       route.uid=revised.uid;
+      updateSavedCount();
       note.textContent='已保存。可从页眉「已保存路线」找回。';
     }catch{note.textContent='保存失败，当前内容仍在页面，可以复制。';}
   };
   results.append(editor);
 }
 function loadRoutes(){return JSON.parse(localStorage.getItem(storageKey)||'[]')}
+function updateSavedCount(){
+  try{
+    const n=loadRoutes().length;
+    $('saved').textContent=n?'已保存路线（'+n+'）':'已保存路线';
+  }catch{$('saved').textContent='已保存路线';}
+}
+function renderSavedList(){
+  const list=$('savedList');
+  try{
+    const saved=loadRoutes();
+    list.innerHTML=saved.length?saved.map((item,i)=>`<p><button type="button" data-restore="${i}">${esc(item.title)}</button><button type="button" data-delete="${i}" style="margin-left:8px">删除</button></p>`).join(''):'<p>暂无已保存路线。</p>';
+    list.querySelectorAll('[data-restore]').forEach(button=>button.onclick=()=>{
+      const route=saved[Number(button.dataset.restore)];
+      $('savedDialog').close();
+      results.hidden=false;
+      results.dataset.kind='saved';
+      results.dataset.stale='false';
+      results.innerHTML='<h2 id="resultTitle">已保存路线</h2>'+routeCard(route,'上次保存内容');
+      renderEditor(route);
+      results.scrollIntoView({block:'nearest'});
+    });
+    list.querySelectorAll('[data-delete]').forEach(button=>button.onclick=()=>{
+      const next=saved.filter((_,idx)=>idx!==Number(button.dataset.delete));
+      localStorage.setItem(storageKey,JSON.stringify(next));
+      updateSavedCount();
+      renderSavedList();
+    });
+  }catch{list.textContent='暂时无法读取保存记录。';}
+}
 results.onclick=event=>{
   const id=event.target.closest('[data-source]')?.dataset.source;
   if(!id)return;
@@ -177,23 +217,10 @@ results.onclick=event=>{
   $('evidence').showModal();
 };
 $('saved').onclick=()=>{
-  const list=$('savedList');
-  try{
-    const saved=loadRoutes();
-    list.innerHTML=saved.length?saved.map((item,i)=>`<p><button type="button" data-restore="${i}">${esc(item.title)}</button></p>`).join(''):'<p>暂无已保存路线。</p>';
-    list.querySelectorAll('[data-restore]').forEach(button=>button.onclick=()=>{
-      const route=saved[Number(button.dataset.restore)];
-      $('savedDialog').close();
-      results.hidden=false;
-      results.dataset.kind='saved';
-      results.dataset.stale='false';
-      results.innerHTML='<h2 id="resultTitle">已保存路线</h2>'+routeCard(route,'上次保存内容');
-      renderEditor(route);
-      results.scrollIntoView({block:'nearest'});
-    });
-  }catch{list.textContent='暂时无法读取保存记录。';}
+  renderSavedList();
   $('savedDialog').showModal();
 };
 chooseMode('explore');
+updateSavedCount();
 </script>
 </html>
