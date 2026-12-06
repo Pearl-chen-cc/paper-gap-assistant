@@ -2310,11 +2310,12 @@ const paperAI=(()=>{
   let verified='';
   let testing=false;
   function sync(){
+    input.placeholder=saved()?'已加密保存到账号（********），留空即可直接使用':'';
     test.disabled=topicTest.disabled=!ready()||testing;
     saveApi.hidden=!paperAccount.user;
     saveApi.disabled=!ready()||testing||!paperAccount.user;
-    status.textContent=ready()?(verified===model.value?'配置成功 · '+model.value+' 已通过连接测试。' + (paperAccount.user?'':' 登录后可保存到账号，否则刷新页面后需重新配置。'):'已选 '+model.value+'，可点击「测试连接」验证。'):
-      key&&endpoint.value.trim()===base&&!input.value?'模型列表已获取，请选择模型。':
+    status.textContent=ready()?(verified===model.value?'配置成功 · '+model.value+' 已通过连接测试。' + (paperAccount.user?'':' 登录后可保存到账号，否则刷新页面后需重新配置。'):(saved()&&!key?'当前账号已预置/保存 '+model.value+'（Key 已加密保存），可直接体验全部 AI 功能，也可点击「测试连接」或「用样例测试选题」验证。':'已选 '+model.value+'，可点击「测试连接」验证。')):
+      (key||saved())&&endpoint.value.trim()===base&&!input.value?'模型列表已获取，请选择模型。':
       paperAccount.aiFallback==='llm'?'当前已启用服务端预置大模型，不填 Key 也可直接体验；如需切换个人平台请填写 Base URL 和 API Key。':
       '当前未填 Key 时已自动启用免 Key 证据规则引擎兜底，可直接体验；填写 Base URL 和 API Key 可切换大模型。';
   }
@@ -2397,7 +2398,9 @@ const paperAI=(()=>{
     try{
       const {models}=await request('check',{},candidate,candidateBase);
       if(!models.length)throw Error('平台未返回可选模型。');
+      const previousModel=model.value||paperAccount.user?.model||'';
       model.replaceChildren(new Option('请选择模型',''),...models.map(id=>new Option(id,id)));
+      if(previousModel&&models.includes(previousModel))model.value=previousModel;
       model.disabled=false;
       key=candidate;
       base=candidateBase;

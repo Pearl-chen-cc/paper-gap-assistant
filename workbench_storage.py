@@ -66,10 +66,13 @@ def _build_minimal_pdf(pages_lines):
 
 
 def ensure_demo_account():
-    """Idempotently create demo@paper.local and seed two real multi-page sample PDFs."""
+    """Idempotently create demo@paper.local, bind default encrypted API key if configured, and seed 3 sample PDFs."""
     now = int(time.time())
+    default_key = os.environ.get("PAPER_DEFAULT_API_KEY", "").strip()
+    default_base = os.environ.get("PAPER_DEFAULT_BASE_URL", "https://www.autodl.art/api/v1").strip().rstrip("/")
+    default_model = os.environ.get("PAPER_DEFAULT_MODEL", "DeepSeek-V4.1-Flash-1017").strip()
     with database() as db:
-        row = db.execute("SELECT id FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
+        row = db.execute("SELECT id, api_key, base_url, model FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
         if row:
             uid = row["id"]
         else:
@@ -78,6 +81,14 @@ def ensure_demo_account():
                 "INSERT INTO users(email,salt,password) VALUES(?,?,?)",
                 (DEMO_EMAIL, salt, password_hash(DEMO_PASSWORD, salt)),
             ).lastrowid
+        if default_key and (
+            not row or not row["api_key"] or row["base_url"] != default_base or row["model"] != default_model
+        ):
+            encrypted = cipher().encrypt(default_key.encode())
+            db.execute(
+                "UPDATE users SET api_key=?, base_url=?, model=? WHERE id=?",
+                (encrypted, default_base, default_model, uid),
+            )
         root = Path(__file__).resolve().parent
         sample_path = root / "samples" / "fictional-english-study.pdf"
         if not sample_path.exists():
@@ -376,6 +387,9 @@ def get(handler):
         return False
     user = user_for(handler)
     if path == "/api/account":
+        if user and user["email"] == DEMO_EMAIL and not user["api_key"] and os.environ.get("PAPER_DEFAULT_API_KEY", "").strip():
+            ensure_demo_account()
+            user = user_for(handler)
         ai_fallback = "llm" if os.environ.get("PAPER_DEFAULT_API_KEY", "").strip() else "builtin"
         handler.reply(200, {"user": metadata(user) if user else None, "ai_fallback": ai_fallback})
     elif not user:
@@ -439,7 +453,11 @@ def post(handler, path, origin, validate_base):
         return
     if path == "/api/account/key":
         data = handler.read_json(8192)
+        demo_protected = user["email"] == DEMO_EMAIL and bool(os.environ.get("PAPER_DEFAULT_API_KEY", "").strip())
         if data.get("clear"):
+            if demo_protected:
+                handler.reply(403, {"error": "演示账号已预置平台体验 Key，不支持清除；如需测试清除或自定义 Key 请注册独立账号。"})
+                return
             with database() as db:
                 db.execute("UPDATE users SET api_key=NULL,base_url=NULL,model=NULL WHERE id=?", (uid,))
         else:
@@ -447,6 +465,9 @@ def post(handler, path, origin, validate_base):
             if not isinstance(model,str) or not 0<len(model)<=250:
                 raise ValueError
             base = validate_base(data["base_url"].strip())
+            if demo_protected and (key or base != user["base_url"]):
+                handler.reply(403, {"error": "演示账号已锁定预置平台 Key；可在当前平台获取并切换模型，如需填写个人 Key 请注册独立账号。"})
+                return
             if key:
                 if not isinstance(key,str) or not re.fullmatch(r"[!-~]{1,512}",key):
                     raise ValueError

@@ -22,7 +22,7 @@ ORIGIN = os.environ.get("PAPER_ORIGIN",f"http://127.0.0.1:{PORT}").rstrip("/")
 PUBLIC_URL = urlsplit(ORIGIN)
 ADDRESS = PUBLIC_URL.netloc
 ALLOWED_AI_HOSTS = {h.strip().lower() for h in os.environ.get(
-    "PAPER_AI_HOSTS","api.openai.com,api.deepseek.com,llmapi.paratera.com"
+    "PAPER_AI_HOSTS","api.openai.com,api.deepseek.com,llmapi.paratera.com,www.autodl.art"
 ).split(",") if h.strip()}
 DEFAULT_AI_BASE = os.environ.get("PAPER_DEFAULT_BASE_URL", "https://api.deepseek.com/v1").strip()
 DEFAULT_AI_MODEL = os.environ.get("PAPER_DEFAULT_MODEL", "deepseek-chat").strip()
@@ -452,6 +452,9 @@ class Handler(SimpleHTTPRequestHandler):
                 self.reply(404, {"error": "找不到过程文档。"})
                 return
             self.reply(200, {"ok": True})
+            return
+        if user["email"] == storage.DEMO_EMAIL and os.environ.get("PAPER_DEFAULT_API_KEY", "").strip():
+            self.reply(403, {"error": "演示账号已预置平台体验 Key，不支持清除；如需测试清除或自定义 Key 请注册独立账号。"})
             return
         with storage.database() as db:
             db.execute("UPDATE users SET api_key=NULL, base_url=NULL, model=NULL WHERE id=?", (user["id"],))

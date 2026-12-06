@@ -83,7 +83,7 @@
 - **问题与背景**：课程 AI 自动判卷与教师快速评审场景下，评审方可能不便注册账号或没有现成大模型 API Key；同时线上反向代理下登录限流需识别客户端真实 IP，学习档案需支持删除过程文档，保存路线需持久化 `feasibility` 字段。
 - **修改**：
   1. 访客免登录直通：允许未登录访客在文献库一键「载入随包样例 PDF」或导入本地 PDF 并完整走通 AI 选题/伴读流程；仍严格阻止未登录访客保存或携带个人 Key（401）。
-  2. 一键演示账号：新增 `POST /api/auth/demo` 与页眉「一键演示登录」，预置账号 `demo@paper.local` / `DemoPaper2026!` 及 3 篇多页演示 PDF（含 2 篇生成式 AI 与早期开发者任务效率/初级招聘面板对照样例）。
+  2. 一键演示账号与预置加密 Key：新增 `POST /api/auth/demo` 与页眉「一键演示登录」，预置账号 `demo@paper.local` / `DemoPaper2026!` 及 3 篇多页演示 PDF；当服务端配置 `PAPER_DEFAULT_API_KEY` 时，后端自动将平台 Key 加密绑定至演示账号（Base URL：`https://www.autodl.art/api/v1`，模型：`DeepSeek-V4.1-Flash-1017`）并保护该共享配置不被误清除，打开「AI 设置」即可直接获取模型列表、测试连接与样例选题测试。
   3. 双层免 Key 兜底：无个人 Key 时，后端优先使用服务端环境变量配置的真实大模型（线上接入 `DeepSeek-V4.1-Flash-1017`），无默认配置或上游异常时自动降级为内置免 Key 证据规则引擎（`builtin_fallback`）。
   4. 完善工程细节：反向代理 `X-Real-IP` 登录限流、学习档案过程文档 `DELETE /api/study/documents/<id>` 删除接口与按钮、保存路线 `feasibility` 字段持久化，并配置 GitHub Actions 自动测试与部署至 `http://117.72.204.37/paper/`。
 - **复测**：12 项本地与 CI 自动化测试全部通过（`Ran 12 tests ... OK`）；2026-12-06 在公网环境实测 `demo@paper.local` 预置 3 篇 PDF 加载正常，并调用线上 `DeepSeek-V4.1-Flash-1017` 完成三条 PDF 物理页引用核对（3/3 PASS），详见 [MVP 测试报告](测试报告.md)。

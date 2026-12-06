@@ -535,11 +535,31 @@ class TestAccountPersistence(unittest.TestCase):
                     self.assertEqual(self.request(port, "DELETE", "study/documents/" + doc_id, cookie=relogin_cookie)[0], 200)
                     self.assertEqual(self.request(port, "GET", "study/documents/" + doc_id, cookie=relogin_cookie)[0], 404)
 
-                    # One-click demo account login with 3 pre-seeded real PDFs
-                    status, demo_data, demo_header = self.request(port, "POST", "auth/demo", {})
-                    self.assertEqual(status, 200)
-                    self.assertEqual(demo_data["email"], "demo@paper.local")
-                    demo_cookie = demo_header.split(";", 1)[0]
+                    # One-click demo account login with 3 pre-seeded real PDFs and auto-bound encrypted key
+                    with patch.dict(os.environ, {
+                        "PAPER_DEFAULT_API_KEY": "sk-demo-test-12345",
+                        "PAPER_DEFAULT_BASE_URL": "https://www.autodl.art/api/v1",
+                        "PAPER_DEFAULT_MODEL": "DeepSeek-V4.1-Flash-1017",
+                    }):
+                        status, demo_data, demo_header = self.request(port, "POST", "auth/demo", {})
+                        self.assertEqual(status, 200)
+                        self.assertEqual(demo_data["email"], "demo@paper.local")
+                        demo_cookie = demo_header.split(";", 1)[0]
+                        demo_me = self.request(port, "GET", "auth/me", cookie=demo_cookie)[1]["user"]
+                        self.assertTrue(demo_me["has_key"])
+                        self.assertEqual(demo_me["base_url"], "https://www.autodl.art/api/v1")
+                        self.assertEqual(demo_me["model"], "DeepSeek-V4.1-Flash-1017")
+                        self.assertEqual(demo_me["api_key_mask"], "********")
+                        self.assertEqual(self.request(port, "DELETE", "user/api-config", cookie=demo_cookie)[0], 403)
+                        with patch.object(srv, "api_base", return_value="https://www.autodl.art/api/v1"), patch.object(
+                            srv.opener, "open", return_value=io.BytesIO(b'{"data":[{"id":"DeepSeek-V4.1-Flash-1017"}]}')
+                        ) as demo_upstream:
+                            st_check, check_body, _ = self.request(
+                                port, "POST", "ai/check", {"base_url": "https://www.autodl.art/api/v1"}, demo_cookie
+                            )
+                            self.assertEqual(st_check, 200)
+                            self.assertIn("DeepSeek-V4.1-Flash-1017", check_body["models"])
+                            self.assertEqual(demo_upstream.call_args.args[0].get_header("Authorization"), "Bearer sk-demo-test-12345")
                     demo_lib = self.request(port, "GET", "library", cookie=demo_cookie)[1]
                     self.assertEqual(len(demo_lib["papers"]), 3)
                     first_pdf = self.request(port, "GET", "library/pdf/" + demo_lib["papers"][0]["id"], cookie=demo_cookie)[1]
